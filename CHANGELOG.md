@@ -14,6 +14,8 @@
 - `examples/corp`: CoRP (LIBERO), compiled from its own checkout with a manifest and served by
   vla.cpp with no code added to either project; CPU 7.1e-7 and CUDA 6.1e-4 against its PyTorch.
   [docs/VLA_CPP.md](docs/VLA_CPP.md) walks through it as the recipe for the next model.
+- ggml from llama.cpp v1.0.0 (was b11223), the tag vla.cpp builds on. `ggml_compiler_version()` names
+  the ggml actually linked, the host's tag under `GGML_COMPILER_EXTERNAL_GGML`.
 
 ## 0.1.0
 

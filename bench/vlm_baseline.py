@@ -33,7 +33,7 @@ import torch
 
 from ggml_compiler.verify.parity import stats_of, token_stats
 
-TEST1 = Path(__file__).parents[1] / ".deps" / "llama.cpp-b11223" / "tools" / "mtmd" / "test-1.jpeg"
+TEST1 = Path(__file__).parents[1] / ".deps" / "llama.cpp-v1.0.0" / "tools" / "mtmd" / "test-1.jpeg"
 SAMPLES = ["astronaut", "coffee", "chelsea", "rocket", "hubble_deep_field", "immunohistochemistry"]
 CASES = ["test-1"] + SAMPLES
 QUESTION = "Describe this image in detail."

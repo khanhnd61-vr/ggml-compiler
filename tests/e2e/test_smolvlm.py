@@ -17,7 +17,7 @@ pytestmark = pytest.mark.slow
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 REPO = "HuggingFaceTB/SmolVLM2-500M-Instruct"
 ACCEPT = {"cpu": 1e-4, "cuda": 1e-2}
-IMAGE = Path(__file__).resolve().parents[2] / ".deps" / "llama.cpp-b11223" / "tools" / "mtmd" / "test-1.jpeg"
+IMAGE = Path(__file__).resolve().parents[2] / ".deps" / "llama.cpp-v1.0.0" / "tools" / "mtmd" / "test-1.jpeg"
 
 transformers = pytest.importorskip("transformers")
 

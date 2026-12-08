@@ -147,7 +147,7 @@ so any vla.cpp binary from a tree with that option serves the GGUF. A smoke test
 ```
 vla: arch = compiled (ggml-compiler)
 vla(compiled): backend = CPU (12 threads)
-vla(compiled): ggml_compiler_rt 0.1.0 (ggml b11223) on CPU; 2 camera(s), instruction, state, noise, chunk 12 x 7 action dims
+vla(compiled): ggml_compiler_rt 0.1.0 (ggml v1.0.0) on CPU; 2 camera(s), instruction, state, noise, chunk 12 x 7 action dims
 vla(compiled): view 0 'agentview' 224x224
 vla(compiled): view 1 'eye_in_hand' 224x224
 -0.283761 0.218862 -0.114784 -0.047822 -0.00925654 -0.137066 0.992453

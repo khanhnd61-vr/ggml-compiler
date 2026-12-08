@@ -15,7 +15,7 @@ endif()
 # ggml comes from a pinned llama.cpp release tarball. The source tree is shared by every
 # build directory (CPU, CUDA, ...) so it is downloaded once; each build keeps its own
 # binary dir. Override GGML_COMPILER_DEPS_DIR to keep it elsewhere.
-set(GGML_COMPILER_LLAMA_TAG "b11223" CACHE STRING "llama.cpp tag providing ggml")
+set(GGML_COMPILER_LLAMA_TAG "v1.0.0" CACHE STRING "llama.cpp tag providing ggml")
 set(GGML_COMPILER_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps" CACHE PATH "Where fetched sources live")
 
 # A host application that already builds ggml (vla.cpp) adds this directory with
@@ -48,7 +48,10 @@ if(GGML_COMPILER_EXTERNAL_GGML)
         endif()
     endif()
     set(ggml_SOURCE_DIR "${GGML_COMPILER_GGML_SOURCE_DIR}")
+    # ggml_compiler_version() reports the ggml actually linked, not the pin.
+    set(_ggml_compiler_ggml_tag "${GGML_COMPILER_EXTERNAL_GGML_TAG}")
 else()
+    set(_ggml_compiler_ggml_tag "${GGML_COMPILER_LLAMA_TAG}")
     # ggml is linked statically into libggml_compiler_rt so the Python bindings load a single library.
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -84,7 +87,7 @@ target_include_directories(ggml_compiler_rt
 )
 target_link_libraries(ggml_compiler_rt PRIVATE ggml)
 target_compile_definitions(ggml_compiler_rt PRIVATE GGML_COMPILER_RT_BUILD
-                           GGML_COMPILER_LLAMA_TAG="${GGML_COMPILER_LLAMA_TAG}"
+                           GGML_COMPILER_LLAMA_TAG="${_ggml_compiler_ggml_tag}"
                            GGML_COMPILER_VERSION="${PROJECT_VERSION}")
 if(GGML_CUDA)
     target_compile_definitions(ggml_compiler_rt PRIVATE GGML_COMPILER_HAVE_CUDA)

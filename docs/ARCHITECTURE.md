@@ -57,7 +57,7 @@ runtime/
   src/         program.cpp (JSON -> specs), ops.cpp (IR op -> ggml, with pre-checks),
                ggml_compiler_rt.cpp (loading, value buffers, call sites, driver, profiler, C API)
   tools/       ggml_compiler_info.c (plain C, keeps the header C-clean)
-  CMakeLists.txt               fetches llama.cpp b11223 and builds its ggml only; installs the
+  CMakeLists.txt               fetches llama.cpp v1.0.0 and builds its ggml only; installs the
                                library and headers into a wheel
 pyproject.toml   the package; scikit-build-core builds runtime/ into each wheel
 tests/           unit/, e2e/, wheel_smoke.py (an installed wheel, outside the source tree)
