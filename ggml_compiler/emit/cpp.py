@@ -334,7 +334,7 @@ int main(int argc, char ** argv) {{
 # for ggml's headers).
 set(GGML_COMPILER_ROOT "{root.as_posix()}" CACHE PATH "ggml-compiler checkout")
 set(GGML_COMPILER_RUNTIME_LIB "" CACHE FILEPATH "prebuilt libggml_compiler_rt (optional)")
-set(GGML_COMPILER_GGML_INCLUDE "${{GGML_COMPILER_ROOT}}/.deps/llama.cpp-b11223/ggml/include" CACHE PATH "ggml headers")
+set(GGML_COMPILER_GGML_INCLUDE "${{GGML_COMPILER_ROOT}}/.deps/llama.cpp-v1.0.0/ggml/include" CACHE PATH "ggml headers")
 
 if(GGML_COMPILER_RUNTIME_LIB)
     add_library(ggml_compiler_rt SHARED IMPORTED)

@@ -107,7 +107,7 @@ guarantee support for every older CPU.
 
 ### Dependency sources
 
-The first configure downloads llama.cpp tag `b11223` into `.deps/` and builds its ggml
+The first configure downloads llama.cpp tag `v1.0.0` into `.deps/` and builds its ggml
 subdirectory. CPU and CUDA builds share the downloaded source. To store it elsewhere,
 add `-DGGML_COMPILER_DEPS_DIR=/path/to/deps`.
 
@@ -116,7 +116,7 @@ pinned llama.cpp release:
 
 ```bash
 cmake -S runtime -B build -DCMAKE_BUILD_TYPE=Release \
-  -DFETCHCONTENT_SOURCE_DIR_GGML=/path/to/llama.cpp-b11223
+  -DFETCHCONTENT_SOURCE_DIR_GGML=/path/to/llama.cpp-v1.0.0
 cmake --build build -j
 ```
 
@@ -132,7 +132,7 @@ An application that already builds ggml (vla.cpp) adds `runtime/` as a subdirect
 fetching and linking its own, and one process holds one ggml. The application names the
 llama.cpp checkout its ggml came from (`GGML_COMPILER_GGML_SOURCE_DIR`, for ggml's headers
 and `vendor/nlohmann`) and its tag (`GGML_COMPILER_EXTERNAL_GGML_TAG`), which must be the
-pinned `b11223` unless `GGML_COMPILER_ALLOW_GGML_MISMATCH=ON`. `GGML_COMPILER_BUILD_TOOLS=OFF`
+pinned `v1.0.0` unless `GGML_COMPILER_ALLOW_GGML_MISMATCH=ON`. `GGML_COMPILER_BUILD_TOOLS=OFF`
 skips `ggml-compiler-info`. See [SERVING.md](SERVING.md#building-the-runtime-inside-a-host).
 
 ## Selecting the runtime library

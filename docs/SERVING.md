@@ -114,7 +114,7 @@ ggml in one process means two backend registries and symbol interposition betwee
 # After the host's own ggml (llama.cpp) is available as the target `ggml`:
 set(GGML_COMPILER_EXTERNAL_GGML ON CACHE BOOL "" FORCE)
 set(GGML_COMPILER_GGML_SOURCE_DIR ${llama_SOURCE_DIR} CACHE PATH "" FORCE)  # llama.cpp checkout: ggml/include, vendor/
-set(GGML_COMPILER_EXTERNAL_GGML_TAG b11223 CACHE STRING "" FORCE)           # the tag that ggml came from
+set(GGML_COMPILER_EXTERNAL_GGML_TAG v1.0.0 CACHE STRING "" FORCE)           # the tag that ggml came from
 set(GGML_COMPILER_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(ggml_compiler
     GIT_REPOSITORY https://github.com/khanhnd61-vr/ggml-compiler
