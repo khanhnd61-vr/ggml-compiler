@@ -132,8 +132,9 @@ An application that already builds ggml (vla.cpp) adds `runtime/` as a subdirect
 fetching and linking its own, and one process holds one ggml. The application names the
 llama.cpp checkout its ggml came from (`GGML_COMPILER_GGML_SOURCE_DIR`, for ggml's headers
 and `vendor/nlohmann`) and its tag (`GGML_COMPILER_EXTERNAL_GGML_TAG`), which must be the
-pinned `v1.0.0` unless `GGML_COMPILER_ALLOW_GGML_MISMATCH=ON`. `GGML_COMPILER_BUILD_TOOLS=OFF`
-skips `ggml-compiler-info`. See [SERVING.md](SERVING.md#building-the-runtime-inside-a-host).
+pinned `v1.0.0` unless `GGML_COMPILER_ALLOW_GGML_MISMATCH=ON`. The runtime is then a static
+library linked into the application (`GGML_COMPILER_RT_LIBRARY_TYPE=SHARED` to keep it shared), and
+`GGML_COMPILER_BUILD_TOOLS=OFF` skips `ggml-compiler-info`. See [SERVING.md](SERVING.md#building-the-runtime-inside-a-host).
 
 ## Selecting the runtime library
 
