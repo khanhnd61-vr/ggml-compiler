@@ -74,7 +74,18 @@ else()
     FetchContent_MakeAvailable(ggml)
 endif()
 
-add_library(ggml_compiler_rt SHARED
+# Standalone, the runtime is the one shared library the Python bindings load. Linked into a host's
+# ggml it is static by default, so the host ships no extra library and its own shared library (or a
+# static build of it, such as a wheel) holds the one copy of ggml.
+if(GGML_COMPILER_EXTERNAL_GGML)
+    set(_ggml_compiler_rt_type_default STATIC)
+else()
+    set(_ggml_compiler_rt_type_default SHARED)
+endif()
+set(GGML_COMPILER_RT_LIBRARY_TYPE "${_ggml_compiler_rt_type_default}" CACHE STRING
+    "SHARED or STATIC (default: STATIC with GGML_COMPILER_EXTERNAL_GGML, SHARED otherwise)")
+set_property(CACHE GGML_COMPILER_RT_LIBRARY_TYPE PROPERTY STRINGS SHARED STATIC)
+add_library(ggml_compiler_rt ${GGML_COMPILER_RT_LIBRARY_TYPE}
     src/ggml_compiler_rt.cpp
     src/program.cpp
     src/ops.cpp
@@ -93,6 +104,11 @@ if(GGML_CUDA)
     target_compile_definitions(ggml_compiler_rt PRIVATE GGML_COMPILER_HAVE_CUDA)
 endif()
 set_target_properties(ggml_compiler_rt PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+if(GGML_COMPILER_RT_LIBRARY_TYPE STREQUAL "STATIC")
+    # Linked into the host's shared libraries, and no dllimport for its callers on Windows.
+    set_target_properties(ggml_compiler_rt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_definitions(ggml_compiler_rt PUBLIC GGML_COMPILER_RT_STATIC)
+endif()
 
 # Plain C on purpose: keeps ggml_compiler_rt.h honest as a C header.
 if(GGML_COMPILER_BUILD_TOOLS)

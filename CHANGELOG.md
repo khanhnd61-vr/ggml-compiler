@@ -16,6 +16,9 @@
   [docs/VLA_CPP.md](docs/VLA_CPP.md) walks through it as the recipe for the next model.
 - ggml from llama.cpp v1.0.0 (was b11223), the tag vla.cpp builds on. `ggml_compiler_version()` names
   the ggml actually linked, the host's tag under `GGML_COMPILER_EXTERNAL_GGML`.
+- Under `GGML_COMPILER_EXTERNAL_GGML` the runtime is a static library linked into the host, so hosts
+  ship no separate `libggml_compiler_rt` and keep one ggml per process
+  (`GGML_COMPILER_RT_LIBRARY_TYPE=SHARED` for the old behavior).
 
 ## 0.1.0
 

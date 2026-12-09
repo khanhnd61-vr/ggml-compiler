@@ -24,7 +24,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(_WIN32)
+#if defined(GGML_COMPILER_RT_STATIC)
+#    define GGML_COMPILER_API
+#elif defined(_WIN32)
 #    ifdef GGML_COMPILER_RT_BUILD
 #        define GGML_COMPILER_API __declspec(dllexport)
 #    else

@@ -126,7 +126,9 @@ target_link_libraries(my_host PRIVATE ggml_compiler_rt)
 
 The configure fails when `GGML_COMPILER_EXTERNAL_GGML_TAG` is not the tag the runtime was tested
 with (`GGML_COMPILER_ALLOW_GGML_MISMATCH=ON` turns that into a warning). The CUDA define follows the
-host's `GGML_CUDA`.
+host's `GGML_CUDA`. In this mode `ggml_compiler_rt` is a static, position-independent library, so it
+ends up inside the host's own binaries and the host ships no extra library;
+`GGML_COMPILER_RT_LIBRARY_TYPE=SHARED` builds it shared instead.
 
 A host that picks its own device (a SYCL, Metal or OpenVINO backend the host already initializes)
 loads a model onto it with `ggml_compiler_load_on`, which takes the `ggml_backend_t` and owns it
