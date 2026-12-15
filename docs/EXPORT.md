@@ -4,9 +4,16 @@ This guide is for a coding agent that has a PyTorch implementation of a model an
 into ggml C++ source with ggml-compiler. It covers how to write the export script and how to show
 that the compiled program computes what the PyTorch model computes.
 
-Read two other pages first. [USAGE.md](USAGE.md) is the API reference: `Program`, `Stage`,
-`Driver`, `compile`, `Session` and the CLI. [OPS.md](OPS.md) lists the operations that compile,
-with workarounds for those that do not. The scripts in `examples/*/export.py` are worked examples:
+Read these pages in this order before you write any code:
+
+1. [USAGE.md](USAGE.md), the API reference: `Program`, `Stage`, `Driver`, `compile`, `Session` and
+   the CLI.
+2. This page, in full.
+3. [OPS.md](OPS.md), the operations that compile, with workarounds for those that do not.
+
+Then follow the [workflow](#workflow) below, step by step, under the [rules](#rules). You are done
+when every item of the [checklist](#checklist) holds. The scripts in `examples/*/export.py` are
+worked examples:
 
 | Example | Shows |
 |---|---|
@@ -16,6 +23,7 @@ with workarounds for those that do not. The scripts in `examples/*/export.py` ar
 | `diffusion` | Scheduler coefficients as loop scalars; per-step noise as a sliced input |
 
 - [What to deliver](#what-to-deliver)
+- [Rules](#rules)
 - [Environment](#environment)
 - [Workflow](#workflow)
   1. [Read the inference path](#1-read-the-inference-path)
@@ -64,6 +72,31 @@ with workarounds for those that do not. The scripts in `examples/*/export.py` ar
 3. **The I/O contract** the caller needs. For each input and output, give its name, shape, dtype
    and units, plus the preprocessing the caller must do. Also list everything fixed at compile
    time.
+
+4. **A `REPORT.md`** next to `export.py`, with:
+   - the commands that reproduce every result, from a fresh environment to `NAME-check`;
+   - the measured errors of each check: step 6, `verify` on CPU and CUDA, against the stages and
+     against the original model;
+   - the I/O contract (item 3);
+   - every deviation from the original code and every decision you made on your own, with the
+     reason;
+   - the problems you met and how you solved them, and anything left undone.
+
+## Rules
+
+- **Work in one directory of your own**, for example `work/NAME/` in the ggml-compiler checkout.
+  `export.py`, `REPORT.md`, check scripts, lowerings and outputs all go there.
+- **Don't modify ggml-compiler** (`ggml_compiler/`, `runtime/`, `examples/`). For a missing op,
+  [register a lowering](OPS.md#adding-a-lowering-for-a-missing-op) in a file in your directory and
+  import it from `export.py`. If you believe the compiler itself is wrong, reduce the problem to a
+  minimal script, work around it in your own code, and describe it in `REPORT.md`.
+- **Don't modify the upstream model source** or its installed package. Patch on the instance in
+  your script ([step 4](#4-write-the-stage-functions)).
+- **Don't loosen a tolerance** to make a check pass, and don't compare against your own stages
+  only: the original model is the reference.
+- **Work without asking questions.** Nobody is there to answer. When this guide does not settle
+  something, choose the option closest to the original model's deployment, and record the choice
+  in `REPORT.md`.
 
 ## Environment
 
@@ -413,12 +446,15 @@ def check_stages(checkpoint: str = CHECKPOINT, seed: int = 0) -> None:
       without arguments.
 - [ ] In PyTorch, the stages match the original inference bit for bit, or differ only by rounding
       you can explain.
-- [ ] `verify` passes on CPU (1e-4) and CUDA (1e-2) against the stages, and on CPU against the
-      original model's saved outputs.
+- [ ] With f32 weights and the default `opt="O1"`, `verify` passes on CPU (1e-4) and CUDA (1e-2)
+      against the stages, and on CPU against the original model's saved outputs.
 - [ ] Every discrete input value (task, camera, prompt) is checked at least once.
 - [ ] `NAME-check` reports `bit-identical` on CPU and CUDA.
 - [ ] `specialized` lists everything fixed at compile time, and `metadata` holds what the caller
       needs.
 - [ ] The I/O contract is written down: names, shapes, dtypes, units and the caller's
       preprocessing; for a policy, as a `vla` manifest in the metadata.
-- [ ] The upstream code is unmodified, and every deviation in the stages has a comment.
+- [ ] The upstream code and ggml-compiler are unmodified, and every deviation in the stages has a
+      comment.
+- [ ] `REPORT.md` holds the reproduction commands, the measured errors, the I/O contract, the
+      deviations and decisions, and the problems met.
