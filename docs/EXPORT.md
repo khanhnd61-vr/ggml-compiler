@@ -18,7 +18,7 @@ worked examples:
 | Example | Shows |
 |---|---|
 | `act` | One forward pass, wrapped so that inputs and outputs are plain tensors |
-| `smolvla`, `pi` | A prefix stage that fills a KV cache, then a 10-step flow-matching loop |
+| `smolvla`, `pi` | A prefix stage that fills a KV cache, then a 10-step flow-matching loop; the instruction as run-time token ids and a mask |
 | `groot` | Three stages; a prompt layout fixed at compile time; a patched forward that removes `.tolist()` |
 | `diffusion` | Scheduler coefficients as loop scalars; per-step noise as a sliced input |
 
@@ -74,10 +74,13 @@ worked examples:
    time.
 
 4. **A `REPORT.md`** next to `export.py`, with:
-   - the commands that reproduce every result, from a fresh environment to `NAME-check`;
+   - the commands that reproduce every result, from a fresh environment to `NAME-check`, with
+     real paths, not placeholders;
    - the measured errors of each check: step 6, `verify` on CPU and CUDA, against the stages and
      against the original model;
    - the I/O contract (item 3);
+   - the values each discrete input was checked with, verbatim (every instruction, task, camera
+     and embodiment), and where you took them from;
    - every deviation from the original code and every decision you made on your own, with the
      reason;
    - the problems you met and how you solved them, and anything left undone.
@@ -97,6 +100,10 @@ worked examples:
 - **Work without asking questions.** Nobody is there to answer. When this guide does not settle
   something, choose the option closest to the original model's deployment, and record the choice
   in `REPORT.md`.
+- **Show evidence, not arguments.** Every checklist item is met by a command you ran and its
+  output, recorded in `REPORT.md`. If you believe an item does not apply, show the upstream code
+  that proves it. A claim about deployment ("this checkpoint has one task") needs the line of
+  deployment code that makes it true.
 
 ## Environment
 
@@ -104,6 +111,11 @@ Run the export in the environment where the original model runs: its library ver
 the reference outputs. ggml-compiler needs `torch>=2.11`, `numpy`, `gguf`, `pyyaml` and `sympy`.
 Install it with `pip install ggml-compiler`, which includes a CPU runtime. Alternatively, install
 from a checkout whose runtime is built (`build/` or `build-cuda/`), which you need for CUDA.
+
+If the checkpoint was written by another revision of the model code than the one you install
+(config keys the code rejects, processor steps it no longer registers), record both revisions and
+what you changed to load it, and check that your reference still runs deployment's inference
+path.
 
 Check `torch.__version__` before installing. If the environment pins other packages, install with
 `--no-deps` and add the missing dependencies by hand; don't let pip silently replace the model's
@@ -123,7 +135,13 @@ from top to bottom. Write down:
   each loop's trip count and its per-step values (timesteps, scheduler coefficients).
 - **Randomness**: `torch.randn`, `torch.rand`, sampling.
 - **Values that come from the data but are fixed in deployment**: the image size, the number of
-  cameras, the prompt layout, an embodiment id, attention masks.
+  cameras, an embodiment id, attention masks that do not depend on the instruction.
+- **Values that change in deployment**, from one episode or call to the next: the language
+  instruction above all. Find where deployment sets each input, not where a default is declared.
+  For a LeRobot policy evaluated in simulation, `lerobot_eval.py` reads the task text from the
+  environment for every episode, and the policy reads it from `batch["task"]`; a config value
+  such as `default_task` is only a fallback. Such a value is a run-time input of the program,
+  never fixed at compile time ([step 2](#language-instructions)).
 - **Python code that reads tensor values**: `.item()`, `.tolist()`, `if tensor...`,
   `.nonzero()`, boolean indexing. torch.export cannot trace these.
 - **How the weights are loaded**, and the dtype inference runs in. The reference must use the
@@ -147,6 +165,24 @@ caller:
 Put as much as you can in the program, because what the program computes the caller cannot get
 wrong. Example inputs fix the shapes and the batch size; [symbolic dims](USAGE.md#symbolic-dims)
 give a range where one is needed.
+
+#### Language instructions
+
+A policy that follows a language instruction takes it at run time. The caller applies the chat
+template and the tokenizer; the program takes the token ids (`[1, L]`, int) and a mask, and
+computes everything after them: embeddings, the positions of image tokens and placeholders,
+attention masks. Pad the ids to a fixed maximum with a mask (`examples/smolvla`), or give `L` a
+[symbolic dim](USAGE.md#symbolic-dims) when the layout after the instruction depends on its
+length. One artifact must serve every instruction deployment uses; one artifact per instruction
+is not a deployment. Fix the instruction at compile time only if deployment's code passes one
+fixed text, and quote that code in `REPORT.md`.
+
+The I/O contract must let a host build the ids without the model's Python code: the template's
+exact text, its special and placeholder tokens, the number of image tokens per camera, the
+padding id and side. Write that construction as a small function in `export.py` (for example
+`build_tokens(instruction, tokenizer)`), and use it in your checks.
+
+#### Compile-time and run-time records
 
 Record what you fixed at compile time in `Program(specialized={...})`. Record what the caller
 needs at run time (task names in index order, units, the image format) in
@@ -231,7 +267,8 @@ Expect the outputs to be bit-identical. Otherwise they should differ only by flo
 (about 1e-6 relative) for a reason you can name, such as an op you rewrote or a batched
 convolution. A larger difference is a bug in the stages, so fix it before compiling. Save the
 original's outputs under the program's output names, for example
-`np.savez("upstream_outputs.npz", actions=want.numpy())`, for step 9.
+`np.savez("upstream_outputs.npz", actions=want.numpy())`, for step 9. `verify --ref` compares the
+keys that are program outputs and lists the others as skipped.
 
 ### 7. Compile a cut-down model first
 
@@ -285,7 +322,12 @@ scaled: `max|d| / max(1, max|ref|)`.
 Don't loosen a tolerance to make a check pass.
 
 One example input does not test every path. Write more `(inputs, upstream outputs)` pairs so that
-every discrete input is covered: every task index, every camera, every prompt. Check each pair:
+every value a discrete input takes in deployment is covered: every task index, every camera, every
+embodiment, and every instruction of the benchmark the checkpoint was trained for. Take the values
+from deployment's own source (the benchmark package's task list, the dataset's metadata), not from
+strings you reconstruct, and print each one into `REPORT.md`. The outputs come from the original
+model's inference, not from your stages. For a padded or symbolic instruction, check the shortest
+and longest instructions and a padded case. Check each pair:
 
 ```bash
 ggml-compiler verify model.gguf --inputs case1_inputs.npz --ref case1_upstream.npz
@@ -302,7 +344,8 @@ out/NAME/build/NAME-check out/NAME/model.gguf out/NAME/example_inputs.bin cuda
 ```
 
 Without `GGML_COMPILER_RUNTIME_LIB`, the project builds the runtime and ggml from the checkout
-that generated it.
+that generated it. `NAME-check` loads the model twice, one copy after the other, so it needs the
+device memory of one copy.
 
 ## When the compile fails
 
@@ -447,14 +490,21 @@ def check_stages(checkpoint: str = CHECKPOINT, seed: int = 0) -> None:
 - [ ] In PyTorch, the stages match the original inference bit for bit, or differ only by rounding
       you can explain.
 - [ ] With f32 weights and the default `opt="O1"`, `verify` passes on CPU (1e-4) and CUDA (1e-2)
-      against the stages, and on CPU against the original model's saved outputs.
-- [ ] Every discrete input value (task, camera, prompt) is checked at least once.
+      against the stages, and `verify --ref upstream_outputs.npz` passes on CPU and CUDA against
+      the original model's saved outputs.
+- [ ] Inputs that change between episodes in deployment, such as the language instruction, are
+      run-time inputs: one artifact serves all of them.
+- [ ] Every value a discrete input takes in deployment (every instruction of the benchmark, task,
+      camera, embodiment) is checked against the original model, with values taken from
+      deployment's own source and listed in `REPORT.md`.
 - [ ] `NAME-check` reports `bit-identical` on CPU and CUDA.
 - [ ] `specialized` lists everything fixed at compile time, and `metadata` holds what the caller
       needs.
 - [ ] The I/O contract is written down: names, shapes, dtypes, units and the caller's
-      preprocessing; for a policy, as a `vla` manifest in the metadata.
+      preprocessing, including the exact construction of token ids; for a policy, as a `vla`
+      manifest in the metadata.
 - [ ] The upstream code and ggml-compiler are unmodified, and every deviation in the stages has a
       comment.
 - [ ] `REPORT.md` holds the reproduction commands, the measured errors, the I/O contract, the
-      deviations and decisions, and the problems met.
+      values each discrete input was checked with, the deviations and decisions, and the problems
+      met. Each claim in it is backed by a command's output.

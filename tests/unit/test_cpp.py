@@ -77,3 +77,19 @@ def test_generated_loop_program(backend, tmp_path):
     assert "enc_weight" in src  # weights named after the module tree
     out = check_generated(art, build_generated(tmp_path / "cpp", tmp_path / "build"), backend)
     assert out.count("bit-identical") == 1
+
+
+def test_verify_skips_extra_reference_keys(kitchen_sink, tmp_path, capsys):
+    import numpy as np
+
+    from ggml_compiler.cli import main
+
+    art, _ = kitchen_sink["exact"]
+    with np.load(art.gguf.parent / "reference_outputs.npz") as z:
+        refs = {k: z[k] for k in z.files}
+    np.savez(tmp_path / "ref.npz", **refs, normalized_actions=np.zeros(3, np.float32))
+    assert main(["verify", str(art.gguf), "--backend", "cpu", "--ref", str(tmp_path / "ref.npz")]) == 0
+    assert "normalized_actions               not a program output, skipped" in capsys.readouterr().out
+    np.savez(tmp_path / "none.npz", other=np.zeros(3, np.float32))
+    with pytest.raises(SystemExit, match="none of the program's outputs"):
+        main(["verify", str(art.gguf), "--backend", "cpu", "--ref", str(tmp_path / "none.npz")])

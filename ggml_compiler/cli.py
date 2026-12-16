@@ -227,6 +227,12 @@ def cmd_verify(a: argparse.Namespace) -> int:
         out = s.run(**_inputs_for(model, a.inputs, s))
         backend = s.backend_name.lower().rstrip("0123456789")
     tol = a.tol if a.tol is not None else DEFAULT_TOL.get(backend, 1e-2)
+    extra = sorted(k for k in refs if k not in out)  # e.g. an intermediate saved next to the outputs
+    for k in extra:
+        print(f"  {k:<32} not a program output, skipped")
+    refs = {k: v for k, v in refs.items() if k in out}
+    if not refs:
+        raise SystemExit(f"ggml-compiler: {ref_path} holds none of the program's outputs {sorted(out)}")
     diffs = compare(out, refs)
     for d in diffs:
         print(f"  {d.name:<32} max|d| {d.max_abs:.3e}  max|ref| {d.ref_range:.3e}  scaled {d.scaled:.3e}"

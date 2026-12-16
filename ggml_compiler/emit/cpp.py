@@ -183,7 +183,7 @@ def write_cpp(program: dict[str, Any], fqns: dict[str, str], out_dir: Path, name
     out_dir.mkdir(parents=True, exist_ok=True)
     builders, bodies = [], []
     symbols = program.get("symbols", [])
-    bind_lines = "".join(f'    if (ggml_compiler_set_symbol(ref, "{k}", {v}) || ggml_compiler_set_symbol(gen, "{k}", {v})) die("ggml_compiler_set_symbol");\n'
+    bind_lines = "".join(f'    if (ggml_compiler_set_symbol(m, "{k}", {v})) die("ggml_compiler_set_symbol");\n'
                          for k, v in (example_binding or {}).items())
     for st in program["stages"]:
         fn, body = _stage_cpp(st, fqns, symbols)
@@ -239,6 +239,8 @@ ggml_compiler_model * {name}_load(const char * gguf_path, const ggml_compiler_op
 // Runs the model twice from the same GGUF and inputs: with the runtime interpreting the program,
 // and with the builders compiled from {name}.cpp. Prints, per output, whether they agree bit for
 // bit and the largest difference, and both timings. Exit status 0 only if every output agrees.
+// The two models are loaded one after the other, never together, so a model that fills more than
+// half of the device's memory can still be checked.
 // INPUTS.bin holds the inputs' raw bytes back to back, in input order (`ggml-compiler compile` writes
 // example_inputs.bin next to the GGUF).
 #include <algorithm>
@@ -257,6 +259,47 @@ static void die(const char * what) {{
     std::exit(2);
 }}
 
+struct Output {{
+    std::string       name;
+    int               dtype;
+    std::vector<char> bytes;
+}};
+
+// Feeds INPUTS.bin to every entry in order, runs it, and returns every output in that order.
+static std::vector<Output> run_all(ggml_compiler_model * m, const char * inputs_path, const char * label, double * ms) {{
+{bind_lines}
+    std::ifstream in(inputs_path, std::ios::binary);
+    std::vector<std::string> fed;  // every input once, in entry order: how INPUTS.bin is laid out
+    std::vector<Output>      outs;
+    *ms = 0.0;
+    for (int e = 0; e < ggml_compiler_n_entries(m); e++) {{
+        for (int i = 0; i < ggml_compiler_entry_n_inputs(m, e); i++) {{
+            ggml_compiler_tensor_info info;
+            ggml_compiler_entry_input_info(m, e, i, &info);
+            if (std::find(fed.begin(), fed.end(), info.name) != fed.end()) continue;
+            fed.push_back(info.name);
+            std::vector<char> buf(info.nbytes);
+            if (!in.read(buf.data(), (std::streamsize) buf.size())) {{
+                std::fprintf(stderr, "error: %s ends before input %s\\n", inputs_path, info.name);
+                std::exit(2);
+            }}
+            if (ggml_compiler_set_input(m, info.name, buf.data(), buf.size())) die("ggml_compiler_set_input");
+        }}
+        if (ggml_compiler_run_entry(m, ggml_compiler_entry_name(m, e))) die(label);
+        ggml_compiler_stats st;
+        ggml_compiler_last_stats(m, &st);
+        *ms += st.ms_total;
+        for (int i = 0; i < ggml_compiler_entry_n_outputs(m, e); i++) {{
+            ggml_compiler_tensor_info info;
+            ggml_compiler_entry_output_info(m, e, i, &info);
+            Output o{{info.name, (int) info.dtype, std::vector<char>(info.nbytes)}};
+            ggml_compiler_get_output(m, info.name, o.bytes.data(), o.bytes.size());
+            outs.push_back(std::move(o));
+        }}
+    }}
+    return outs;
+}}
+
 int main(int argc, char ** argv) {{
     if (argc < 3) {{
         std::fprintf(stderr, "usage: %s MODEL.gguf INPUTS.bin [cpu|cuda|auto] [threads]\\n", argv[0]);
@@ -269,59 +312,33 @@ int main(int argc, char ** argv) {{
     }}
     if (argc > 4) opt.n_threads = std::atoi(argv[4]);
 
+    double ms_ref = 0.0, ms_gen = 0.0;
     ggml_compiler_model * ref = ggml_compiler_load(argv[1], &opt);
     if (!ref) die("ggml_compiler_load");
+    const std::vector<Output> want = run_all(ref, argv[2], "ggml_compiler_run (runtime)", &ms_ref);
+    ggml_compiler_free(ref);
+
     ggml_compiler_model * gen = {name}_load(argv[1], &opt);
     if (!gen) die("{name}_load");
-{bind_lines}
-    std::ifstream in(argv[2], std::ios::binary);
-    std::vector<std::string> fed;  // every input once, in entry order: how INPUTS.bin is laid out
-    bool all_same = true;
-    double ms_ref = 0.0, ms_gen = 0.0;
-    for (int e = 0; e < ggml_compiler_n_entries(ref); e++) {{
-        for (int i = 0; i < ggml_compiler_entry_n_inputs(ref, e); i++) {{
-            ggml_compiler_tensor_info info;
-            ggml_compiler_entry_input_info(ref, e, i, &info);
-            if (std::find(fed.begin(), fed.end(), info.name) != fed.end()) continue;
-            fed.push_back(info.name);
-            std::vector<char> buf(info.nbytes);
-            if (!in.read(buf.data(), (std::streamsize) buf.size())) {{
-                std::fprintf(stderr, "error: %s ends before input %s\\n", argv[2], info.name);
-                return 2;
-            }}
-            if (ggml_compiler_set_input(ref, info.name, buf.data(), buf.size()) ||
-                ggml_compiler_set_input(gen, info.name, buf.data(), buf.size())) {{
-                die("ggml_compiler_set_input");
-            }}
-        }}
-        const char * entry = ggml_compiler_entry_name(ref, e);
-        if (ggml_compiler_run_entry(ref, entry)) die("ggml_compiler_run (runtime)");
-        if (ggml_compiler_run_entry(gen, entry)) die("ggml_compiler_run ({name})");
-        ggml_compiler_stats sr, sg;
-        ggml_compiler_last_stats(ref, &sr);
-        ggml_compiler_last_stats(gen, &sg);
-        ms_ref += sr.ms_total;
-        ms_gen += sg.ms_total;
-        for (int i = 0; i < ggml_compiler_entry_n_outputs(ref, e); i++) {{
-            ggml_compiler_tensor_info info;
-            ggml_compiler_entry_output_info(ref, e, i, &info);
-            std::vector<char> a(info.nbytes), b(info.nbytes);
-            ggml_compiler_get_output(ref, info.name, a.data(), a.size());
-            ggml_compiler_get_output(gen, info.name, b.data(), b.size());
-            const bool same = std::memcmp(a.data(), b.data(), a.size()) == 0;
-            double     diff = 0.0;
-            if (info.dtype == GGML_COMPILER_DTYPE_F32) {{
-                const float * x = (const float *) a.data();
-                const float * y = (const float *) b.data();
-                for (size_t k = 0; k < a.size() / sizeof(float); k++) diff = std::max(diff, (double) std::fabs(x[k] - y[k]));
-            }}
-            std::printf("%-32s %s  max|d| %g\\n", info.name, same ? "bit-identical" : "DIFFERENT", diff);
-            all_same = all_same && same;
-        }}
-    }}
-    std::printf("runtime %.3f ms, {name} %.3f ms (%s)\\n", ms_ref, ms_gen, ggml_compiler_backend_name(gen));
+    const std::vector<Output> got = run_all(gen, argv[2], "ggml_compiler_run ({name})", &ms_gen);
+    const std::string backend = ggml_compiler_backend_name(gen);
     ggml_compiler_free(gen);
-    ggml_compiler_free(ref);
+
+    bool all_same = want.size() == got.size();
+    for (size_t j = 0; j < std::min(want.size(), got.size()); j++) {{
+        const std::vector<char> & a = want[j].bytes;
+        const std::vector<char> & b = got[j].bytes;
+        const bool same = a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
+        double     diff = 0.0;
+        if (want[j].dtype == GGML_COMPILER_DTYPE_F32 && a.size() == b.size()) {{
+            const float * x = (const float *) a.data();
+            const float * y = (const float *) b.data();
+            for (size_t k = 0; k < a.size() / sizeof(float); k++) diff = std::max(diff, (double) std::fabs(x[k] - y[k]));
+        }}
+        std::printf("%-32s %s  max|d| %g\\n", want[j].name.c_str(), same ? "bit-identical" : "DIFFERENT", diff);
+        all_same = all_same && same;
+    }}
+    std::printf("runtime %.3f ms, {name} %.3f ms (%s)\\n", ms_ref, ms_gen, backend.c_str());
     return all_same ? 0 : 1;
 }}
 '''

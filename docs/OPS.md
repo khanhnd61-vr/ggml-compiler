@@ -154,6 +154,8 @@ Operations that do not compile:
 | `flip`, `roll` | `aten.flip`, `index_select` on a non-2-D tensor | |
 | `x[idx]` with a tensor index, `gather`, `scatter`, `masked_select`, `nonzero` | `aten.index.Tensor`, `aten.gather`, `aten.scatter`, ... | `F.embedding(idx, table)` for rows of a 2-D table |
 | `index_select`, `index_copy`, `index_put` on other dims | | |
+| An empty slice (`x[:, 7:7]`) | | Drop it, or the `cat` it feeds |
+| `slice_scatter` with a step above 1 (Qwen3-VL's interleaved M-RoPE) | `aten.slice_scatter` | When the scattered rows are equal (text-only positions), the reorder is the identity: skip it |
 
 ## Model components known to compile
 
@@ -295,3 +297,10 @@ register (`aten.hardtanh.default`). The op's schema gives its argument names and
   For `logsumexp`, use the workaround in the table above.
 - Converting an integer result to float as a stage output fails (see
   [rules for every op](#rules-for-every-op)).
+- transformers' `repeat_kv` (`expand` then `reshape`) over a symbolic sequence length makes
+  torch.export emit a guard it cannot prove, such as `Min(128*L, 256*L)`, and the export fails.
+  Replace `repeat_kv` on the instance with a layout whose merged dims are static, so that no
+  reshape merges a dim with the symbolic length. Check the replacement against the original, bit
+  for bit.
+- `F.scaled_dot_product_attention(..., is_causal=True)` over a symbolic length: build the causal
+  mask explicitly from an `arange` of the length.

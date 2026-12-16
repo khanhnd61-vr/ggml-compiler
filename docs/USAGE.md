@@ -549,7 +549,8 @@ out/act/build/act-check out/act/model.gguf out/act/example_inputs.bin cuda
 The generated library exposes the runtime's C API. `act_load(gguf, &opt)` replaces
 `ggml_compiler_load` and builds the stage graphs from `act.cpp` instead of the GGUF's program.
 Untouched, outputs are bit-identical to the runtime on the same backend and thread count. Edit
-`act.cpp` to fuse or reorder by hand; `act-check` then shows how far results move.
+`act.cpp` to fuse or reorder by hand; `act-check` then shows how far results move. It loads the two
+models one after the other, so it needs the memory of one copy of the weights.
 
 ## C API
 
@@ -631,6 +632,7 @@ ggml-compiler verify  MODEL.gguf [--inputs in.npz --ref ref.npz] [--backend B] [
                       [--tol T]
                       compares with the outputs saved at compile time: max|d| / max(1, max|ref|),
                       default tolerance 1e-4 on CPU and 1e-2 on CUDA; NaN or inf always fails;
+                      keys of --ref that are not program outputs are listed and skipped;
                       exit status 1 on failure
 ```
 

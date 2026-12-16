@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `verify --ref` skips reference keys that are not program outputs, and lists them. It fails if the
+  file holds none of them.
+- The generated `NAME-check` loads the runtime's model and the compiled builders one after the
+  other, not together, so a model above half of the device's memory can be checked.
+- docs/EXPORT.md: language instructions as run-time inputs, discrete inputs checked on deployment's
+  own values, the token-id construction in the I/O contract, evidence for every checklist item.
 - `ggml_compiler.vla`: a serving manifest, stored in the GGUF's metadata under `vla`, that names a
   policy's inputs and outputs by role with the preprocessing of each (image size and
   normalization, token padding, state and action statistics), so a host such as vla.cpp's
