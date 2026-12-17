@@ -52,7 +52,45 @@ CASES = {
     "constants_folded": (lambda x: x + torch.arange(5.0) * math.pi + torch.ones(4, 5).cumsum(0), (r(3, 4, 5),)),
     "mish_softplus": (lambda x: (F.mish(x * 8), F.softplus(x * 30)), (r(4, 8),)),
     "six_dim_input": (lambda x: ((x.reshape(2, 3, 4, 5) * 2)[:, :, 1:3], x.sum(-1)), (r(1, 2, 1, 3, 4, 5),)),
+    # Reductions over dims other than the last, several dims, or every dim.
+    "reductions_any_dim": (lambda x: (x.mean(1), x.mean(0, keepdim=True), x.sum(-2), x.mean((1, 3)),
+                                      x.sum((0, 2), keepdim=True), x.mean((-1, -2)), x.mean(dim=None)),
+                           (r(2, 3, 4, 5),)),
+    "constant_pad": (lambda x: (F.pad(x, (1, 2)), F.pad(x, (0, 3, 2, 0)), F.pad(x, (1, 1, 1, 1, 1, 1, 1, 1)),
+                                F.pad(x, (1, 2, 0, 1), value=1.5), F.pad(x, (-1, 2, 1, -2)),
+                                F.pad(x, (2, 0), value=-float("inf")).clamp(min=-3.0)),
+                     (r(2, 3, 4, 5),)),
+    "pad_2d_and_5d": (lambda x, y: (F.pad(x, (3, 1)), F.pad(y, (1, 0, 0, 2)) * 2), (r(4, 6), r(1, 2, 1, 3, 4, seed=1))),
 }
+
+
+def _cmp_ops(x, y):
+    return tuple((op(x, y)).float() for op in (torch.lt, torch.le, torch.gt, torch.ge, torch.eq, torch.ne))
+
+
+# Integer-valued inputs, so == and != see exact ties.
+_X = torch.tensor([[1.0, 0, 3, 5, 5, 7, 7, 8], [2, 2, 4, 4, 6, 6, 8, 9]])
+COMPARISONS = {
+    "scalar": lambda x: _cmp_ops(x, 5) + _cmp_ops(x, 4.5),
+    "zero_dim_tensor": lambda x: _cmp_ops(x, torch.tensor(5.0)),
+    "constant_row": lambda x: _cmp_ops(x, torch.arange(1, 9).float()),  # broadcast [8] over [2, 8]
+    "constant_column": lambda x: _cmp_ops(x, torch.tensor([[4.0], [6.0]])),
+    "constant_first": lambda x: _cmp_ops(torch.arange(1, 9).float(), x) + _cmp_ops(torch.tensor(5.0), x),
+    "runtime_both_sides": lambda x: (_cmp_ops(x, x.sum(0) / 2) + _cmp_ops(x[:1], x) + _cmp_ops(x, x[:, :1])
+                                     + _cmp_ops(x, x.sum() / 16) + _cmp_ops(x.sum() / 16, x)),  # 0-d runtime
+}
+
+
+@pytest.mark.parametrize("case", list(COMPARISONS))
+def test_comparisons(case, backend, tmp_path):
+    check_module(Fn(COMPARISONS[case]), (_X,), backend, tmp_path)
+
+
+def test_comparisons_of_integer_inputs(backend, tmp_path):
+    """`x == torch.arange(...)` with an int64 input (stored as i32), and a rank against a range."""
+    fn = lambda x, rank: ((x == torch.arange(1, 9)).float(), (rank < torch.arange(8)).float(),  # noqa: E731
+                          (torch.arange(8) >= rank).float())
+    check_module(Fn(fn), (_X.long(), torch.tensor([[3], [5]])), backend, tmp_path)
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -376,3 +414,110 @@ def test_repeat_kv_is_broadcast(kv_heads, backend, tmp_path):
     check_module(Fn(_eager_gqa), (q, k, v), backend, tmp_path)
     art = ggml_compiler.compile(Fn(_eager_gqa), (q, k, v), tmp_path / "ops")
     assert "repeat" not in art.report.data["stages"]["forward"]["ops"]
+
+
+def test_view_of_a_transpose(backend, tmp_path):
+    """A slice of a transposed tensor (q/k/v rows of a transposed fused projection) used to reach
+    ggml_view_4d with a non-unit innermost stride and abort the process at load."""
+    fn = lambda x: (x.t()[:6] + x.t()[:6], x.t()[6:12] * 2, x.t()[12:].sum(-1))  # noqa: E731
+    check_module(Fn(fn), (r(8, 18),), backend, tmp_path)
+
+
+def test_view_of_a_permute_variants(backend, tmp_path):
+    """Views of permutes that move the innermost dim, including one that puts a size-1 dim last, a
+    view feeding a matmul, and the user's own `.contiguous()`."""
+    fn = lambda x, y, w: (x.permute(1, 0, 3, 2)[:, :, 1:3] * 2,  # noqa: E731
+                          y.permute(2, 0, 1)[1:3].reshape(2, -1),
+                          y.permute(2, 0, 1)[1:3] @ w,
+                          y.transpose(0, 2).contiguous()[1:3] + 1)
+    check_module(Fn(fn), (r(2, 3, 1, 4), r(3, 5, 4, seed=1), r(5, 6, seed=2)), backend, tmp_path)
+
+
+def test_view_of_a_transpose_gets_a_cont(tmp_path):
+    from ggml_compiler.passes import run_pipeline
+
+    prog, _ = export_program(Program.single(Fn(lambda x: x.t()[:6] * 2), (r(8, 18),)))
+    run_pipeline(prog)
+    ops = [n.op for n in prog.stages["forward"].nodes]
+    assert ops.index("cont") < ops.index("view"), ops
+
+
+class FusedQKV(nn.Module):
+    """X-VLA's port: q/k/v as row blocks of a transposed fused projection."""
+
+    def __init__(self, dim=32, heads=4):
+        super().__init__()
+        self.qkv, self.dim, self.heads = nn.Linear(dim, 3 * dim), dim, heads
+
+    def forward(self, x):
+        n, s, _ = x.shape
+        qt = self.qkv(x).reshape(n * s, 3 * self.dim).t()  # [3 * dim, n * s]
+        hd = self.dim // self.heads
+        q, k, v = (qt[i * self.dim:(i + 1) * self.dim].reshape(self.heads, hd, n, s).permute(2, 0, 3, 1)
+                   for i in range(3))
+        a = F.scaled_dot_product_attention(q, k, v)
+        return a.transpose(1, 2).reshape(n, s, self.dim)
+
+
+def test_fused_qkv_rows_of_a_transpose(backend, tmp_path):
+    torch.manual_seed(0)
+    check_module(FusedQKV().eval(), (r(2, 5, 32),), backend, tmp_path)
+
+
+class DaViTBits(nn.Module):
+    """The pieces of Florence-2's DaViT tower that failed: a depthwise 3x3 position encoding,
+    padding to a multiple of the window, a partition into windows of rows, channel attention (a
+    mean over a non-last dim), a depthwise 1-D conv and a depthwise conv with batch norm."""
+
+    def __init__(self, c=16, window=4):
+        super().__init__()
+        self.cpe = nn.Conv2d(c, c, 3, padding=1, groups=c)
+        self.dw_bn = nn.Sequential(nn.Conv2d(c, c, 5, stride=2, padding=2, groups=c, bias=False), nn.BatchNorm2d(c))
+        self.dw1 = nn.Conv1d(c, c, 3, padding=1, groups=c)
+        self.proj = nn.Linear(c, c)
+        self.window = window
+
+    def forward(self, x):  # [1, C, H, W]
+        x = x + self.cpe(x)
+        n, c, h, w = x.shape
+        ws = self.window
+        t = x.permute(0, 2, 3, 1)  # [N, H, W, C]
+        t = F.pad(t, (0, 0, 0, (ws - w % ws) % ws, 0, (ws - h % ws) % ws))
+        hp, wp = t.shape[1], t.shape[2]
+        win = t.reshape(-1, ws * wp, c)  # [N * HP / ws, ws * WP, C]
+        win = self.proj(win) * win.mean(1, keepdim=True).sigmoid()  # channel gate over the window
+        y = win.view(n, hp, wp, c)[:, :h, :w].permute(0, 3, 1, 2)
+        seq = self.dw1(y.flatten(2))  # [N, C, H*W]
+        return y.mean((2, 3)), self.dw_bn(y), seq
+
+
+def test_davit_bits(backend, tmp_path):
+    torch.manual_seed(0)
+    m = DaViTBits().eval()
+    with torch.no_grad():
+        m.dw_bn[1].running_mean.uniform_(-1, 1)
+        m.dw_bn[1].running_var.uniform_(0.5, 2)
+    check_module(m, (r(1, 16, 10, 11),), backend, tmp_path)
+    ops = ggml_compiler.compile(m, (r(1, 16, 10, 11),), tmp_path / "ops").report.data["stages"]["forward"]["ops"]
+    assert ops["conv_2d_dw"] == 3 and ops["pad"] == 1 and "conv_2d" not in ops
+
+
+def test_depthwise_conv_folds_batch_norm():
+    """The running statistics go into the kernel and bias, as for a dense conv."""
+    from ggml_compiler.passes import run_pipeline
+
+    ops = {}
+    for groups in (1, 8):
+        m = nn.Sequential(nn.Conv2d(8, 8, 3, padding=1, groups=groups), nn.BatchNorm2d(8)).eval()
+        prog, _ = export_program(Program.single(m, (r(1, 8, 6, 6),)))
+        run_pipeline(prog)
+        ops[groups] = [n.op for n in prog.stages["forward"].nodes]
+    assert ops[8] == ["conv_2d_dw" if op == "conv_2d" else op for op in ops[1]]
+    assert ops[1].count("add") == 1 and ops[1].count("mul") == 1  # only the affine weight and bias left
+
+
+@pytest.mark.parametrize("groups,in_c,out_c", [(2, 8, 8), (8, 8, 16)])
+def test_grouped_convolution_is_refused(groups, in_c, out_c, tmp_path):
+    m = nn.Conv2d(in_c, out_c, 3, groups=groups)
+    with pytest.raises(ggml_compiler.CompileError, match=f"grouped convolution \\(groups={groups}"):
+        ggml_compiler.compile(m, (r(1, in_c, 8, 8),), tmp_path)

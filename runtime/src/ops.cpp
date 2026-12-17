@@ -330,6 +330,35 @@ const std::unordered_map<std::string, Emit> & op_table() {
                                  pi(n, "p1"), pi(n, "d0"), pi(n, "d1"), g_gpu);
          }},
 
+        {"conv_2d_dw",
+         [](ggml_context * ctx, const NodeSpec & n, const std::vector<ggml_tensor *> & s) {
+             need_src(n, s, 2, 3);
+             ggml_tensor *w = s[0], *x = s[1];
+             if (w->ne[2] != 1 || w->ne[3] != x->ne[2] || w->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32) {
+                 fail(n, "kernel " + shape_str(w->ne) + " is not an f32 depthwise kernel for input " + shape_str(x->ne));
+             }
+             return ops::conv_2d_dw(ctx, w, x, s.size() > 2 ? s[2] : nullptr, pi(n, "s0"), pi(n, "s1"), pi(n, "p0"),
+                                    pi(n, "p1"), pi(n, "d0"), pi(n, "d1"), g_gpu);
+         }},
+
+        {"pad",
+         // Zeros before (lp<k>) and after (rp<k>) ggml dim k. ggml's kernels read f32 only.
+         [](ggml_context * ctx, const NodeSpec & n, const std::vector<ggml_tensor *> & s) {
+             need_src(n, s, 1, 1);
+             int p[8];
+             for (int k = 0; k < 4; k++) {
+                 p[2 * k]     = pi(n, ("lp" + std::to_string(k)).c_str());
+                 p[2 * k + 1] = pi(n, ("rp" + std::to_string(k)).c_str());
+             }
+             for (int v : p) {
+                 if (v < 0) fail(n, "negative padding");
+             }
+             if (s[0]->type != GGML_TYPE_F32) {
+                 fail(n, "pad needs an f32 input");
+             }
+             return ggml_pad_ext(ctx, s[0], p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+         }},
+
         {"pool_2d",
          [](ggml_context * ctx, const NodeSpec & n, const std::vector<ggml_tensor *> & s) {
              need_src(n, s, 1, 1);

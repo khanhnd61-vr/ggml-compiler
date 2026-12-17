@@ -353,6 +353,50 @@ def _conv_ref(xs: list[torch.Tensor], a: dict[str, Any]) -> torch.Tensor:
 _register("conv_2d", 1, (2, 3), _conv_infer, _conv_ref)
 
 
+def _conv_dw_infer(ts: list[TensorType], a: dict[str, Any]) -> TensorType:
+    w, x = ts[0], ts[1]
+    if w.rank != 4 or x.rank != 4 or w.shape[1] != 1 or w.shape[0] != x.shape[1]:
+        raise ShapeError(f"conv_2d_dw: kernel {w} is not depthwise over input {x}")
+    if len(ts) > 2 and ts[2].shape != (w.shape[0],):
+        raise ShapeError(f"conv_2d_dw: bias {ts[2]} does not match {w.shape[0]} channels")
+    (sh, sw), (ph, pw), (dh, dw) = a["stride"], a["padding"], a["dilation"]
+    oh = _conv_out(x.shape[2], w.shape[2], sh, ph, dh)
+    ow = _conv_out(x.shape[3], w.shape[3], sw, pw, dw)
+    if sym.definitely(oh < 1) or sym.definitely(ow < 1):
+        raise ShapeError(f"conv_2d_dw: kernel {w} larger than padded input {x}")
+    return TensorType((x.shape[0], x.shape[1], oh, ow), x.dtype)
+
+
+def _conv_dw_ref(xs: list[torch.Tensor], a: dict[str, Any]) -> torch.Tensor:
+    w, x = xs[0].float(), xs[1].float()
+    bias = xs[2].float() if len(xs) > 2 else None
+    return F.conv2d(x, w, bias, tuple(a["stride"]), tuple(a["padding"]), tuple(a["dilation"]), groups=x.shape[1])
+
+
+# conv_2d_dw(kernel [C, 1, KH, KW], x [N, C, H, W] [, bias]): depthwise convolution (groups = C,
+# one filter per channel), ggml_conv_2d_dw_direct. Kernels stay f32.
+_register("conv_2d_dw", 1, (2, 3), _conv_dw_infer, _conv_dw_ref)
+
+
+def _pad_infer(ts: list[TensorType], a: dict[str, Any]) -> TensorType:
+    x = ts[0]
+    before, after = list(a["before"]), list(a["after"])
+    if len(before) != x.rank or len(after) != x.rank or not all(sym.definitely(p >= 0) for p in before + after):
+        raise ShapeError(f"pad: before={before} after={after} must be {x.rank} non-negative counts each")
+    return TensorType(tuple(sym.norm(d + p + q) for d, p, q in zip(x.shape, before, after)), x.dtype)
+
+
+def _pad_ref(xs: list[torch.Tensor], a: dict[str, Any]) -> torch.Tensor:
+    pads = []
+    for p, q in zip(reversed(a["before"]), reversed(a["after"])):
+        pads += [p, q]
+    return F.pad(xs[0], pads)
+
+
+# pad(x, before=[...], after=[...]): zeros around x, per dim in PyTorch order (ggml_pad_ext).
+_register("pad", 1, (1, 1), _pad_infer, _pad_ref)
+
+
 def _pool_infer(ts: list[TensorType], a: dict[str, Any]) -> TensorType:
     x = ts[0]
     if x.rank != 4:

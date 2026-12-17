@@ -210,7 +210,7 @@ def fold(prog: ProgramIR, options: Options | None = None) -> None:
             if n.op not in ("mul", "add"):
                 return None
             conv, c = n.inputs
-            if not (isinstance(conv, Node) and conv.op == "conv_2d" and isinstance(conv.inputs[0], Weight)):
+            if not (isinstance(conv, Node) and conv.op in ("conv_2d", "conv_2d_dw") and isinstance(conv.inputs[0], Weight)):
                 return None
             vec = _per_channel(c, conv)
             if vec is None or len(users.get(id(conv), [])) != 1 or any(o is conv for o in stage.outputs):
@@ -222,7 +222,7 @@ def fold(prog: ProgramIR, options: Options | None = None) -> None:
                 bias = bias * vec
             else:
                 bias = bias + vec
-            new = b.conv_2d(w, x, derived(f"{w.fqn.split(':')[0]}:bias", bias), **conv.attrs)
+            new = b.emit(conv.op, [w, x, derived(f"{w.fqn.split(':')[0]}:bias", bias)], conv.attrs)
             users[id(new)] = users.get(id(n), [])
             return new
 

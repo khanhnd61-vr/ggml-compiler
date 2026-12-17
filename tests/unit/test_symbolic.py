@@ -5,6 +5,7 @@ import pytest
 import sympy
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from helpers import assert_close, build_generated, check_generated
 from torch.export import Dim
 
@@ -161,3 +162,58 @@ def test_symbolic_values_cross_stages_and_loops(tmp_path, backend):
 def test_a_dim_needs_a_max(tmp_path):
     with pytest.raises(CompileError, match="needs a max"):
         ggml_compiler.compile(_single(_encoder(), (torch.randn(1, 10, 64),), ({1: Dim("seq")},)), out_dir=tmp_path)
+
+
+class SymbolicShapes(nn.Module):
+    """Lowerings that used Python comparisons on dims: cat (dropping empty inputs), a strided slice,
+    F.pad to a multiple of 4, and a mean over a non-last dim, all over a symbolic length."""
+
+    def forward(self, x, y):
+        n = x.shape[1]
+        return (torch.cat([x, y], 1) * 2,
+                torch.cat([x[:, : n - 2], x[:, n - 2:n - 1]], dim=1) * 2,  # LaWAM's injection
+                x[:, 1::2] * 2,
+                x[:, n - 6::2] * 2,
+                F.pad(x, (0, 0, 0, (4 - n % 4) % 4)) * 2,
+                F.pad(x.transpose(1, 2), (1, 2), value=0.5) * 2,
+                x.mean(1) + y.sum((1, 2), keepdim=True)[:, 0])
+
+
+@pytest.fixture(scope="module")
+def symbolic_shapes(tmp_path_factory):
+    m = SymbolicShapes()
+    x, y = torch.randn(1, 16, 4), torch.randn(1, 16, 4)
+    L = Dim("L", min=8, max=64)
+    names = [f"o{i}" for i in range(7)]
+    prog = ggml_compiler.Program(
+        root=m, stages={"f": ggml_compiler.Stage(m, (x, y), dynamic_shapes=({1: L}, {1: L}))},
+        driver=ggml_compiler.Driver(inputs=["x", "y"], body=[ggml_compiler.call("f", ["x", "y"], names)],
+                                    outputs=names))
+    out = tmp_path_factory.mktemp("sym-shapes")
+    art = ggml_compiler.compile(prog, out_dir=out, emit=("gguf", "cpp"), name="shapes")
+    return m, art, build_generated(out / "cpp", out / "build")
+
+
+def test_symbolic_cat_slice_pad_mean(symbolic_shapes, backend):
+    m, art, _ = symbolic_shapes
+    with Session(art.gguf, backend=backend) as s:
+        for n in (16, 8, 9, 13, 30, 64):  # odd and even lengths, every remainder mod 4
+            x, y = torch.randn(1, n, 4), torch.randn(1, n, 4)
+            refs = {f"o{i}": r.numpy() for i, r in enumerate(m(x, y))}
+            assert_close(s.run(x=x, y=y), refs, TOL[backend])
+
+
+def test_symbolic_shapes_cpp_is_bit_identical(symbolic_shapes, backend):
+    _, art, binary = symbolic_shapes
+    check_generated(art, binary, backend)
+
+
+def test_strided_slice_past_the_end_is_refused(tmp_path):
+    """x[:, 0::3] needs a 3 * ceil(L / 3) block, longer than x unless 3 divides L: refused by name."""
+    class Every3rd(nn.Module):
+        def forward(self, x):
+            return x[:, 0::3] * 2
+
+    m = Every3rd()
+    with pytest.raises(CompileError, match=r"slice 0:L:3 .* for some sizes in range"):
+        ggml_compiler.compile(_single(m, (torch.randn(1, 16, 4),), ({1: Dim("L", min=8, max=64)},)), out_dir=tmp_path)

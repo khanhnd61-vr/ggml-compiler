@@ -265,8 +265,8 @@ ProgramSpec parse_program(const std::string & json_text) {
                 n.p    = jn.value("p", json::object());
                 n.loc  = jn.value("loc", std::string());
                 for (const auto & d : n.ne_x) d.symbols(s.uses);
-                // Symbolic parameters: a view's start, an arange's start and stop.
-                for (const char * key : {"start", "stop"}) {
+                // Symbolic parameters: a view's start, an arange's start and stop, a pad's widths.
+                for (const char * key : {"start", "stop", "lp0", "rp0", "lp1", "rp1", "lp2", "rp2", "lp3", "rp3"}) {
                     if (n.p.contains(key) && !n.p[key].is_number()) {
                         n.p_x.emplace_back(key, parse_dim(n.p[key], prog.symbols));
                         n.p_x.back().second.symbols(s.uses);

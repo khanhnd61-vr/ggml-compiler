@@ -91,6 +91,14 @@ def squeeze(stage: Stage) -> None:
             parts = [b.reshape(v, shape=[t.shape[k] for k in keep]) for v, t in zip(ins, L)]
             return settle(b, b.concat(parts[0], parts[1], dim=keep.index(d)), n.type)
 
+        if n.op == "pad" and squeezed_in[0]:
+            # Keep the output's non-unit dims: a padded dim is never 1, an unpadded size-1 dim stays 1.
+            out = n.type.shape
+            keep = [k for k in range(len(out)) if out[k] != 1]
+            x = b.reshape(ins[0], shape=[L[0].shape[k] for k in keep])
+            y = b.pad(x, before=[n.attrs["before"][k] for k in keep], after=[n.attrs["after"][k] for k in keep])
+            return settle(b, y, n.type)
+
         if n.op in _ELEMENTWISE_UNARY and squeezed_in[0]:
             y = b.emit(n.op, [ins[0]], n.attrs)
             return settle(b, y, n.type)

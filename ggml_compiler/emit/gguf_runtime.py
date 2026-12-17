@@ -82,9 +82,16 @@ def _params(n: Node) -> dict[str, Any]:
         return {"s": a["s"], "b": a.get("b", 0.0)}
     if n.op == "clamp":
         return {"min": _finite(a["min"]), "max": _finite(a["max"])}
-    if n.op in ("im2col", "conv_2d"):  # ggml's dim 0 is width
+    if n.op in ("im2col", "conv_2d", "conv_2d_dw"):  # ggml's dim 0 is width
         (sh, sw), (ph, pw), (dh, dw) = a["stride"], a["padding"], a["dilation"]
         return {"s0": sw, "s1": sh, "p0": pw, "p1": ph, "d0": dw, "d1": dh}
+    if n.op == "pad":  # lp<k> / rp<k>: before / after ggml dim k
+        out = {}
+        for k in range(4):
+            d = r - 1 - k
+            out[f"lp{k}"] = sym.to_json(a["before"][d]) if d >= 0 else 0
+            out[f"rp{k}"] = sym.to_json(a["after"][d]) if d >= 0 else 0
+        return out
     if n.op == "pool_2d":
         (kh, kw), (sh, sw), (ph, pw) = a["kernel"], a["stride"], a["padding"]
         return {"op": a["op"], "k0": kw, "k1": kh, "s0": sw, "s1": sh, "p0": pw, "p1": ph}

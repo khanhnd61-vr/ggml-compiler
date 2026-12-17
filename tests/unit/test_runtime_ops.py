@@ -161,3 +161,22 @@ def test_im2col(stride, padding, dilation, backend, tmp_path):
 def test_pool_2d(op, kernel, stride, padding, backend, tmp_path):
     build = lambda b, x: b.pool_2d(x, op=op, kernel=list(kernel), stride=list(stride), padding=list(padding))
     check_stage(_stage([(1, 4, 9, 12)], build), _inputs([(1, 4, 9, 12)]), backend, tmp_path)
+
+
+@pytest.mark.parametrize("stride,padding,dilation,bias", [((1, 1), (3, 3), (1, 1), True), ((2, 1), (1, 0), (1, 1), False),
+                                                          ((1, 1), (2, 2), (2, 2), True)])
+def test_conv_2d_dw(stride, padding, dilation, bias, backend, tmp_path):
+    """Depthwise convolution; the CPU runs it channels-last, which the batch of 2 also covers."""
+    g = torch.Generator().manual_seed(1)
+    w = Weight(torch.randn(12, 1, 7, 5, generator=g), "kernel")
+    bs = [Weight(torch.randn(12, generator=g), "bias")] if bias else []
+    build = lambda b, x: b.conv_2d_dw(w, x, *bs, stride=list(stride), padding=list(padding), dilation=list(dilation))
+    check_stage(_stage([(2, 12, 15, 17)], build), _inputs([(2, 12, 15, 17)]), backend, tmp_path)
+
+
+@pytest.mark.parametrize("shape,before,after", [((5,), (2,), (3,)), ((3, 4), (0, 1), (2, 0)),
+                                                ((2, 3, 4), (1, 0, 2), (0, 3, 1)),
+                                                ((2, 3, 4, 5), (1, 2, 0, 1), (2, 0, 3, 1))])
+def test_pad(shape, before, after, backend, tmp_path):
+    build = lambda b, x: b.pad(x, before=list(before), after=list(after))
+    check_stage(_stage([shape], build), _inputs([shape]), backend, tmp_path)

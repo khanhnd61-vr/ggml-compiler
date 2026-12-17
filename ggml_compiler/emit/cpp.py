@@ -111,6 +111,13 @@ def _call(n: dict[str, Any], a: list[str], syms: dict[str, str]) -> str:
         bias = a[2] if len(a) > 2 else "nullptr"
         return (f"ggml_compiler::ops::conv_2d(ctx, {a[0]}, {a[1]}, {bias}, {p['s0']}, {p['s1']}, {p['p0']}, {p['p1']}, "
                 f"{p['d0']}, {p['d1']}, gpu)")
+    if op == "conv_2d_dw":
+        bias = a[2] if len(a) > 2 else "nullptr"
+        return (f"ggml_compiler::ops::conv_2d_dw(ctx, {a[0]}, {a[1]}, {bias}, {p['s0']}, {p['s1']}, {p['p0']}, "
+                f"{p['p1']}, {p['d0']}, {p['d1']}, gpu)")
+    if op == "pad":
+        pads = ", ".join(f"(int) {_dim(p[f'{side}{k}'], syms)}" for k in range(4) for side in ("lp", "rp"))
+        return f"ggml_pad_ext(ctx, {a[0]}, {pads})"
     if op == "pool_2d":
         kind = "GGML_OP_POOL_MAX" if p["op"] == "max" else "GGML_OP_POOL_AVG"
         return (f"ggml_pool_2d(ctx, {a[0]}, {kind}, {p['k0']}, {p['k1']}, {p['s0']}, {p['s1']}, {_f(p['p0'])}, "

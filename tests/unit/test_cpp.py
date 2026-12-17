@@ -6,7 +6,7 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from helpers import build_generated, check_generated
+from helpers import build_generated, check_generated, check_module
 from test_driver import _flow_program
 
 import ggml_compiler
@@ -77,6 +77,34 @@ def test_generated_loop_program(backend, tmp_path):
     assert "enc_weight" in src  # weights named after the module tree
     out = check_generated(art, build_generated(tmp_path / "cpp", tmp_path / "build"), backend)
     assert out.count("bit-identical") == 1
+
+
+class Florence(nn.Module):
+    """The ops added for X-VLA's DaViT tower and the layout fix: depthwise convs (2-D and 1-D, with
+    and without bias), F.pad, a slice of a transpose, a mean over a non-last dim, comparisons with
+    a constant range."""
+
+    def __init__(self):
+        super().__init__()
+        self.dw = nn.Conv2d(8, 8, 3, padding=1, groups=8)
+        self.dw_s2 = nn.Conv2d(8, 8, 5, stride=2, padding=2, groups=8, bias=False)
+        self.dw1 = nn.Conv1d(8, 8, 3, padding=1, groups=8)
+
+    def forward(self, x):  # [2, 8, 7, 9]
+        y = F.pad(x + self.dw(x), (0, 3, 1, 0))  # [2, 8, 8, 12]
+        t = y.flatten(2).transpose(1, 2)  # [2, 96, 8]
+        z = t[:, :48] * (t[:, :48].mean(1, keepdim=True) > 0).float()
+        return self.dw_s2(y), z, self.dw1(y.mean(2)), (y.sum(1) < torch.arange(12)).float()
+
+
+def test_generated_florence_ops(backend, tmp_path):
+    torch.manual_seed(0)
+    m = Florence().eval()
+    check_module(m, (r(2, 8, 7, 9),), backend, tmp_path / "parity")
+    art = ggml_compiler.compile(m, (r(2, 8, 7, 9),), tmp_path, emit=("gguf", "cpp"), name="florence")
+    ops = art.report.data["stages"]["forward"]["ops"]
+    assert ops["conv_2d_dw"] == 3 and ops["pad"] == 1
+    check_generated(art, build_generated(tmp_path / "cpp", tmp_path / "build"), backend)
 
 
 def test_verify_skips_extra_reference_keys(kitchen_sink, tmp_path, capsys):

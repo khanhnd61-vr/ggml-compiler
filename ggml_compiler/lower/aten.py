@@ -258,12 +258,22 @@ def _sdpa(b, q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None
 
 
 def _row_reduce(op: str):
-    def lower(b, x, dims, keepdim=False, dtype=None):
+    """mean / sum over any dims: the reduced dims are moved last (the others keep their order),
+    flattened into one row, and reduced by ggml's row op. None or [] reduces every dim."""
+
+    def lower(b, x, dims=None, keepdim=False, dtype=None):
         x = V(b, x)
-        if dims is None or len(dims) != 1 or _dim(dims[0], x.rank) != x.rank - 1:
-            raise _unsupported(b, f"{op} over dims {dims} (only the last dim is supported)")
-        y = b.emit(op, [x])
-        return y if keepdim else b.reshape_to(y, x.shape[:-1])
+        shape, r = x.shape, x.rank
+        ds = sorted({_dim(d, r) for d in dims}) if dims else list(range(r))
+        if r == 0:
+            return x
+        keep = [i for i in range(r) if i not in ds]
+        if keep + ds != list(range(r)):
+            x = b.permute(x, perm=keep + ds)
+        rows = b.reshape_to(x, tuple(shape[i] for i in keep) + (sym.prod([shape[i] for i in ds]),))
+        y = b.emit(op, [rows])
+        out = tuple(1 if i in ds else n for i, n in enumerate(shape)) if keepdim else tuple(shape[i] for i in keep)
+        return b.reshape_to(y, out)
 
     return lower
 
@@ -327,7 +337,9 @@ def _cat(b, tensors, dim=0):
     constants are joined at compile time, and a run of consecutive unit slices of one tensor
     becomes a single slice of it."""
     numel = lambda t: t.type.numel() if isinstance(t, Value) else t.numel()  # noqa: E731
-    tensors = [t for t in tensors if numel(t) > 0]  # torch.cat skips empty inputs (lazy caches)
+    # torch.cat skips empty inputs (lazy caches). A symbolic size is never 0 (torch.export's dims
+    # are at least 2), so only a static 0 drops an input.
+    tensors = [t for t in tensors if not (sym.is_static(numel(t)) and numel(t) == 0)]
     rank = next(t.rank if isinstance(t, Value) else t.dim() for t in tensors)
     d = _dim(dim, rank)
     items: list[Any] = []
@@ -377,10 +389,14 @@ def _slice(b, x, dim=0, start=None, end=None, step=1):
     # x[start:end:step] along d: take a block of m * step elements beginning at o (at most one
     # step before start, so it fits), split d into (m, step), keep inner index start - o. (A
     # ggml view cannot stride the innermost dim.)
-    m = -(-(end - start) // step)
-    o = max(0, min(start, n - m * step))
-    if m * step > n or start - o >= step:
-        raise _unsupported(b, f"slice {start}:{end}:{step} of a dim of {n}")
+    m = sym.norm(-(-(end - start) // step))
+    if b.out_type is not None and b.out_type.rank == x.rank:
+        m = b.out_type.shape[d]  # the same count, in torch's own form (FloorDiv), so the shapes compare equal
+    o = sym.smax(0, sym.smin(start, n - m * step))
+    if not (sym.definitely(m * step <= n) and sym.definitely(start - o < step)):
+        some = "" if sym.static((n, start, end)) else " for some sizes in range"
+        raise _unsupported(b, f"slice {start}:{end}:{step} of a dim of {n} (its {m} x {step} block would run "
+                              f"past the end{some})")
     y = x if (o, m * step) == (0, n) else b.view(x, dim=d, start=o, length=m * step)
     y = b.reshape_to(y, x.shape[:d] + (m, step) + x.shape[d + 1:])
     y = b.view(y, dim=d + 1, start=start - o, length=1)
@@ -443,8 +459,13 @@ def _pair(v: Any) -> list[int]:
 @lowering(aten.convolution.default)
 def _convolution(b, x, w, bias, stride, padding, dilation, transposed, output_padding, groups):
     x, w = V(b, x), V(b, w)
-    if groups != 1:
-        raise _unsupported(b, f"grouped convolution (groups={groups})")
+    if groups != 1 and not transposed and w.rank == 4 and groups == x.shape[1] == w.shape[0] and w.shape[1] == 1:
+        # Depthwise (ConvNeXt's 7x7, DaViT's 3x3 position encoding): one filter per channel.
+        ins = [w, x] + ([V(b, bias)] if bias is not None else [])
+        return b.conv_2d_dw(*ins, stride=_pair(stride), padding=_pair(padding), dilation=_pair(dilation))
+    if groups != 1 and not (w.rank == 3 and not transposed):  # a 1-D depthwise one is a 2-D one below
+        raise _unsupported(b, f"grouped convolution (groups={groups}; only 1 and depthwise, groups = in = out "
+                              f"channels, are supported)")
     if transposed:
         if w.rank != 3:
             raise _unsupported(b, f"{w.rank - 2}-D transposed convolution (only 1-D)")
@@ -452,7 +473,7 @@ def _convolution(b, x, w, bias, stride, padding, dilation, transposed, output_pa
     if w.rank == 3:  # 1-D: a 2-D convolution over [N, C, 1, L]
         n, c, length = x.shape
         y = _convolution(b, b.reshape_to(x, (n, c, 1, length)), b.reshape_to(w, (*w.shape[:2], 1, w.shape[2])), bias,
-                         [1, stride[0]], [0, padding[0]], [1, dilation[0]], False, [0, 0], 1)
+                         [1, stride[0]], [0, padding[0]], [1, dilation[0]], False, [0, 0], groups)
         return b.reshape_to(y, (n, y.shape[1], y.shape[3]))
     if w.rank > 4 and tuple(x.shape[2:]) == tuple(w.shape[2:]) and not any(padding) \
             and all(d == 1 for d in dilation):
@@ -510,6 +531,39 @@ def _conv_transpose_1d(b: Builder, x: Value, w: Value, bias: Any, stride: int, p
     if bias is not None:
         y = b.add(y, b.reshape_to(V(b, bias), (oc, 1)))
     return y
+
+
+@lowering(aten.constant_pad_nd.default)
+def _constant_pad_nd(b, x, pad, value=0.0):
+    """F.pad(x, pad, value=v): `pad` holds (before, after) pairs from the last dim backwards. Negative
+    widths crop (a view); positive ones are ggml_pad_ext's zeros, plus v * (1 - pad(ones)) when v is
+    not 0, which leaves x's own values exact."""
+    x = V(b, x)
+    r = x.rank
+    if len(pad) % 2 or len(pad) > 2 * r:
+        raise _unsupported(b, f"constant_pad_nd with {len(pad)} widths for a rank-{r} tensor")
+    before, after = [0] * r, [0] * r
+    for k in range(len(pad) // 2):
+        before[r - 1 - k], after[r - 1 - k] = pad[2 * k], pad[2 * k + 1]
+    for d in range(r):  # crops first
+        lo, hi = before[d], after[d]
+        cut_lo, cut_hi = sym.definitely(lo < 0), sym.definitely(hi < 0)
+        if not (cut_lo or sym.definitely(lo >= 0)) or not (cut_hi or sym.definitely(hi >= 0)):
+            raise _unsupported(b, f"constant_pad_nd width {lo}, {hi} changes sign within the symbols' ranges")
+        if cut_lo or cut_hi:
+            start = -lo if cut_lo else 0
+            x = b.view(x, dim=d, start=start, length=x.shape[d] - start + (hi if cut_hi else 0))
+            before[d], after[d] = (0 if cut_lo else lo), (0 if cut_hi else hi)
+    if b.out_type is not None and b.out_type.rank == r:  # symbolic widths in torch's own form, as traced
+        after = [sym.norm(o - n - p) for o, n, p in zip(b.out_type.shape, x.shape, before)]
+    if all(p == 0 for p in before + after):
+        return x
+    y = b.pad(x, before=before, after=after)
+    v = max(min(float(value), 3.4e38), -3.4e38)
+    if v == 0.0:
+        return y
+    outside = b.scale(b.pad(_ones_like(b, x), before=before, after=after), s=-v, b=v)  # v outside, 0 inside
+    return b.add(y, outside)
 
 
 @lowering(aten.max_pool2d_with_indices.default)
@@ -577,7 +631,7 @@ def _gt(b, x, y):
 
 @lowering(aten.lt.Tensor, aten.lt.Scalar)
 def _lt(b, x, y):
-    return b.step(_diff(b, y, x) if isinstance(y, Value) else b.scale(V(b, x), s=-1.0, b=float(y)))
+    return b.step(_diff(b, y, x))
 
 
 @lowering(aten.ge.Tensor, aten.ge.Scalar)

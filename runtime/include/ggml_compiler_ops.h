@@ -55,6 +55,28 @@ inline ggml_tensor * conv_2d(ggml_context * ctx, ggml_tensor * w, ggml_tensor * 
     return y;
 }
 
+// IR conv_2d_dw: kernel [KW, KH, 1, C], input [W, H, C, N] -> [OW, OH, C, N] (+ bias [C]), one filter
+// per channel (ggml_conv_2d_dw_direct). The CPU kernel vectorizes over channels only when they are
+// the innermost dim and runs a scalar loop per channel otherwise, so on CPU the input and kernel
+// are transposed channels-last first and the result back (ConvNeXt at 448 px: ~4x faster than
+// the scalar loop). GPU kernels read either layout and take the plain one.
+inline ggml_tensor * conv_2d_dw(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x, ggml_tensor * bias, int s0,
+                                int s1, int p0, int p1, int d0, int d1, bool gpu) {
+    ggml_tensor * y;
+    if (gpu) {
+        y = ggml_conv_2d_dw_direct(ctx, w, x, s0, s1, p0, p1, d0, d1);
+    } else {
+        ggml_tensor * xc = ggml_permute(ctx, ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3)), 2, 0, 1, 3);
+        // Kernel taps channel-fastest, the size-1 dim's stride inside the tap's (the CPU kernel's check).
+        ggml_tensor * wc = ggml_permute(ctx, ggml_cont(ctx, ggml_permute(ctx, w, 2, 3, 1, 0)), 3, 2, 0, 1);
+        y = ggml_cont(ctx, ggml_conv_2d_dw_direct(ctx, wc, xc, s0, s1, p0, p1, d0, d1));
+    }
+    if (bias) {
+        y = ggml_add(ctx, y, ggml_reshape_4d(ctx, bias, 1, 1, bias->ne[0], 1));
+    }
+    return y;
+}
+
 // IR gelu_tanh: 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))) in f32. GPU backends compute
 // ggml_gelu with exactly that formula; the CPU one reads an fp16 table, so CPU spells it out.
 inline ggml_tensor * gelu_tanh(ggml_context * ctx, ggml_tensor * x, bool gpu) {
