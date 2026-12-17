@@ -67,8 +67,8 @@ in `__init__`, as a constant.
   casts. The token count is fixed at 32, so `compute_bias(32, 32)` runs once; the padding mask is
   added to it at run time and the blocks are called with `position_bias=` set.
 - **The masked mean over the sequence** was `tokens.sum(dim=1)`. ggml reduces over the last dim,
-  so it becomes `tokens.transpose(1, 2).sum(dim=-1)`. The compiler names the op and the line when
-  it meets one of these: `sum_rows over dims [1] (only the last dim is supported) at export.py:90`.
+  so the export writes `tokens.transpose(1, 2).sum(dim=-1)`. ggml-compiler now moves the dim last
+  itself, so `tokens.sum(dim=1)` compiles as written too.
 
 Everything else exported unchanged: the resampler's `nn.MultiheadAttention` (CoRP already passes
 `need_weights=False`), the DiT's `scaled_dot_product_attention` with its constant prefix mask, the

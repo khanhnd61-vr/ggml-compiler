@@ -43,13 +43,13 @@ worked examples:
 
 1. **An `export.py`** that defines `program()`. The function takes no required arguments (it reads
    its configuration from keyword defaults or environment variables) and returns a
-   `ggml_compiler.Program`. Then this command
+   `ggml_compiler.Program`. Then this command, run in your work directory,
 
    ```bash
    ggml-compiler compile export.py:program --out out/NAME --emit gguf,cpp --name NAME
    ```
 
-   writes:
+   writes, inside the work directory:
 
    ```
    out/NAME/
@@ -67,17 +67,19 @@ worked examples:
 2. **Evidence that the program is correct**:
    - the stage functions reproduce the model's own inference in PyTorch ([step 6](#6-check-the-stages-against-the-model));
    - `ggml-compiler verify` passes on CPU and on CUDA ([step 9](#9-verify));
+   - a host that follows the I/O contract gets the original's deployed output ([step 9](#9-verify));
    - `NAME-check` reports `bit-identical` on both backends.
 
-3. **The I/O contract** the caller needs. For each input and output, give its name, shape, dtype
-   and units, plus the preprocessing the caller must do. Also list everything fixed at compile
-   time.
+3. **The I/O contract**, in the artifact's metadata ([step 2](#compile-time-and-run-time-records)):
+   each input's and output's name, shape, dtype, value range and units; every step the caller
+   does before and after the program, so that a host without the model's Python code can follow
+   it; and everything fixed at compile time.
 
 4. **A `REPORT.md`** next to `export.py`, with:
    - the commands that reproduce every result, from a fresh environment to `NAME-check`, with
-     real paths, not placeholders;
-   - the measured errors of each check: step 6, `verify` on CPU and CUDA, against the stages and
-     against the original model;
+     real paths, not placeholders, each run as written after the last compile;
+   - the measured errors of each check, on the final artifact, each with its reference: step 6,
+     `verify` on CPU and CUDA, against the stages and against the original model;
    - the I/O contract (item 3);
    - the values each discrete input was checked with, verbatim (every instruction, task, camera
      and embodiment), and where you took them from;
@@ -88,8 +90,11 @@ worked examples:
 ## Rules
 
 - **Work in one directory of your own**, for example `work/NAME/` in the ggml-compiler checkout.
-  `export.py`, `REPORT.md`, check scripts, lowerings and outputs all go there.
-- **Don't modify ggml-compiler** (`ggml_compiler/`, `runtime/`, `examples/`). For a missing op,
+  `export.py`, `REPORT.md`, check scripts, lowerings, outputs, logs and copies of upstream files
+  all go there, not in `/tmp` or at the root of the checkout. Only the runtime build and the
+  virtual environment may stay where the installation puts them.
+- **Don't modify ggml-compiler** (`ggml_compiler/`, `runtime/`, `examples/`), not even
+  temporarily. For a missing op or a wrong lowering,
   [register a lowering](OPS.md#adding-a-lowering-for-a-missing-op) in a file in your directory and
   import it from `export.py`. If you believe the compiler itself is wrong, reduce the problem to a
   minimal script, work around it in your own code, and describe it in `REPORT.md`.
@@ -103,19 +108,24 @@ worked examples:
 - **Show evidence, not arguments.** Every checklist item is met by a command you ran and its
   output, recorded in `REPORT.md`. If you believe an item does not apply, show the upstream code
   that proves it. A claim about deployment ("this checkpoint has one task") needs the line of
-  deployment code that makes it true.
+  deployment code that makes it true. A check is evidence only against a reference you did not
+  write: your function against a copy of itself, or the original fed your own input
+  construction, proves nothing about the contract. Say against what each number was measured.
 
 ## Environment
 
 Run the export in the environment where the original model runs: its library versions define
 the reference outputs. ggml-compiler needs `torch>=2.11`, `numpy`, `gguf`, `pyyaml` and `sympy`.
 Install it with `pip install ggml-compiler`, which includes a CPU runtime. Alternatively, install
-from a checkout whose runtime is built (`build/` or `build-cuda/`), which you need for CUDA.
+from a checkout whose runtime is built (`build/` or `build-cuda/`), which you need for CUDA. The
+CUDA checks need only that runtime, not a CUDA build of PyTorch:
+`python -c "from ggml_compiler.runtime import has_backend; print(has_backend('cuda'))"` says
+whether they can run. A warning from the model's code that CUDA is unavailable is about PyTorch.
 
-If the checkpoint was written by another revision of the model code than the one you install
-(config keys the code rejects, processor steps it no longer registers), record both revisions and
-what you changed to load it, and check that your reference still runs deployment's inference
-path.
+Use the revision of the model code that deployment uses, and record it. If the checkpoint was
+written by another revision than the one you install (config keys the code rejects, processor
+steps it no longer registers), record both revisions and what you changed to load it, and check
+that your reference still runs deployment's inference path.
 
 Check `torch.__version__` before installing. If the environment pins other packages, install with
 `--no-deps` and add the missing dependencies by hand; don't let pip silently replace the model's
@@ -127,17 +137,22 @@ torch. Don't modify an environment that other people or jobs share without askin
 
 Find the function that produces the model's output in deployment, for example `select_action`,
 `predict_action_chunk`, `generate`, or `forward` in eval mode. Read it, and everything it calls,
-from top to bottom. Write down:
+from top to bottom; read large files section by section. Keep your notes, with file and line, in
+a file in your work directory. Write down:
 
 - **Preprocessing** before the network (resize, crop, scaling, normalization, tokenization,
-  padding), and **post-processing** after it (de-normalization, slicing, clipping).
+  padding), and **post-processing** after it (de-normalization, slicing, clipping), including the
+  steps the environment or evaluation script runs around the policy. Copy each formula and
+  convention (value range and dtype at each step, component order, sign choices) as the code
+  writes it, with its line; don't derive it again.
 - **Loops**: denoising or flow-matching steps, autoregressive decoding, recurrent unrolls. Note
   each loop's trip count and its per-step values (timesteps, scheduler coefficients).
 - **Randomness**: `torch.randn`, `torch.rand`, sampling.
 - **Values that come from the data but are fixed in deployment**: the image size, the number of
   cameras, an embodiment id, attention masks that do not depend on the instruction.
 - **Values that change in deployment**, from one episode or call to the next: the language
-  instruction above all. Find where deployment sets each input, not where a default is declared.
+  instruction above all. Find where deployment sets each input, not where a default is declared,
+  and follow it down to the function that produces the value.
   For a LeRobot policy evaluated in simulation, `lerobot_eval.py` reads the task text from the
   environment for every episode, and the policy reads it from `batch["task"]`; a config value
   such as `default_task` is only a fallback. Such a value is a run-time input of the program,
@@ -157,14 +172,15 @@ caller:
 
 | The caller keeps | The program computes |
 |---|---|
-| Decoding images and resizing them to the compiled size; tokenizers and chat templates | Pixel scaling and normalization (`x / 255`, `(x - mean) / std`) |
+| Decoding images and resizing them to the compiled size; tokenizers and chat templates | Pixel scaling, normalization and patch extraction (`x / 255`, `(x - mean) / std`) |
 | Generating random numbers, passed in as an input | The flow-matching or diffusion updates that use that noise |
 | Choosing a task, prompt or embodiment by name | Lookups by index in a table (`F.embedding`) |
-| Anything whose shape depends on the data | State normalization and padding; action de-normalization |
+| Anything whose shape depends on the data | State assembly, normalization and padding; action de-normalization and decoding |
 
 Put as much as you can in the program, because what the program computes the caller cannot get
-wrong. Example inputs fix the shapes and the batch size; [symbolic dims](USAGE.md#symbolic-dims)
-give a range where one is needed.
+wrong. This includes steps the original runs outside the policy, in the environment or the
+evaluation script, when they are tensor ops. Example inputs fix the shapes and the batch size;
+[symbolic dims](USAGE.md#symbolic-dims) give a range where one is needed.
 
 #### Language instructions
 
@@ -172,24 +188,32 @@ A policy that follows a language instruction takes it at run time. The caller ap
 template and the tokenizer; the program takes the token ids (`[1, L]`, int) and a mask, and
 computes everything after them: embeddings, the positions of image tokens and placeholders,
 attention masks. Pad the ids to a fixed maximum with a mask (`examples/smolvla`), or give `L` a
-[symbolic dim](USAGE.md#symbolic-dims) when the layout after the instruction depends on its
-length. One artifact must serve every instruction deployment uses; one artifact per instruction
-is not a deployment. Fix the instruction at compile time only if deployment's code passes one
-fixed text, and quote that code in `REPORT.md`.
+[symbolic dim](USAGE.md#symbolic-dims). Padding is simpler; check on the original that a padded
+prompt gives the output of the same instruction at its own length. Use a symbolic dim when it
+does not, after reading [OPS.md](OPS.md#known-issues) on what fails over a symbolic length. One
+artifact must serve every instruction deployment uses; one artifact per instruction is not a
+deployment. Fix the instruction at compile time only if deployment's code passes one fixed text,
+and quote that code in `REPORT.md`.
 
-The I/O contract must let a host build the ids without the model's Python code: the template's
-exact text, its special and placeholder tokens, the number of image tokens per camera, the
-padding id and side. Write that construction as a small function in `export.py` (for example
-`build_tokens(instruction, tokenizer)`), and use it in your checks.
+A host must be able to build the ids from the artifact's metadata and a tokenizer alone. The
+metadata names the tokenizer (repository and revision) and gives the template's exact text, each
+special or placeholder token with its id and how it is added to the tokenizer, the number of
+image tokens per camera, the maximum length, and the padding id and side. Write the construction
+as a function in `export.py` (for example `build_tokens(instruction, tokenizer)`) that imports the
+tokenizer library but never the model's package, and use it in your checks.
 
 #### Compile-time and run-time records
 
 Record what you fixed at compile time in `Program(specialized={...})`. Record what the caller
-needs at run time (task names in index order, units, the image format) in
-`Program(metadata={...})`. Metadata is stored in the GGUF and read back with `Session.metadata`
-or `ggml_compiler_metadata`. A robot policy records its preprocessing as a `vla` serving manifest
-(`ggml_compiler.vla`, [SERVING.md](SERVING.md)), which a host such as vla.cpp's `vla-server` reads
-to run the program with no model-specific code.
+needs at run time in `Program(metadata={...})`: for each input its dtype, layout and value range
+(`float32 RGB in [0, 1], NCHW`) and each step that produces it, with the dtype the step works in;
+for each output its units and each step that decodes it; task names in index order. Each record
+must describe what the program actually does. Metadata is stored in the GGUF and read back with
+`Session.metadata` or `ggml_compiler_metadata`. A robot policy records its preprocessing as a
+`vla` serving manifest (`ggml_compiler.vla`, [SERVING.md](SERVING.md)), which a host such as
+vla.cpp's `vla-server` reads to run the program with no model-specific code. What the manifest
+cannot express (the token recipe, camera flips, state assembly, action decoding) goes under
+another key of the same metadata.
 
 ### 3. Split the model into stages
 
@@ -219,6 +243,7 @@ module the stages call, passed as `Program(root=...)`.
   as the scaling constants a closure captured.
 - **Don't edit the upstream source.** If a forward must change (to remove `.tolist()`, say),
   replace the method on the instance in the export script, as `examples/groot/export.py` does.
+  The patch changes that instance everywhere: run the reference on an unpatched instance.
 - **Follow the original line by line**: the same ops in the same order, the same constants, the
   same dtype. Give each deviation a comment saying why it is equivalent. Deviations include a
   rewrite for a missing op, and a step dropped because it is the identity at the compiled shape.
@@ -265,7 +290,9 @@ original call. Dropout in eval mode does not. Read the code to confirm.
 
 Expect the outputs to be bit-identical. Otherwise they should differ only by float rounding
 (about 1e-6 relative) for a reason you can name, such as an op you rewrote or a batched
-convolution. A larger difference is a bug in the stages, so fix it before compiling. Save the
+convolution. A larger difference is a bug in the stages, so fix it before compiling. A rewrite
+that is equivalent (explicit attention for SDPA, a patched forward) never moves the result by more
+than rounding: if the difference grew after a rewrite, the rewrite is wrong. Save the
 original's outputs under the program's output names, for example
 `np.savez("upstream_outputs.npz", actions=want.numpy())`, for step 9. `verify --ref` compares the
 keys that are program outputs and lists the others as skipped.
@@ -277,7 +304,7 @@ few layers; random weights are fine. It runs every op type, so export and loweri
 in seconds:
 
 ```python
-art = ggml_compiler.compile(program_from_policy(load(n_layers=2)), out_dir="/tmp/NAME-shallow",
+art = ggml_compiler.compile(program_from_policy(load(n_layers=2)), out_dir="out/NAME-shallow",
                             emit=("gguf", "cpp"), backends=["cpu", "cuda"])
 ```
 
@@ -307,30 +334,35 @@ stages called n times, not as unrolled graphs.
 ```bash
 ggml-compiler verify out/NAME/model.gguf --backend cpu     # against the PyTorch stages; tolerance 1e-4
 ggml-compiler verify out/NAME/model.gguf --backend cuda    # tolerance 1e-2
-cd out/NAME && ggml-compiler verify model.gguf --backend cpu --ref /path/to/upstream_outputs.npz
+ggml-compiler verify out/NAME/model.gguf --backend cpu --ref upstream_outputs.npz
 ```
 
 The last command compares against the original model, not your stages. The reported error is
-scaled: `max|d| / max(1, max|ref|)`.
+scaled: `max|d| / max(1, max|ref|)`. Expect about 1e-7 to 1e-6 on CPU; a larger CPU error is a
+bug, often in a rewrite or a constant. Expect about 1e-4 to 1e-3 on CUDA, whose f32 matmuls run
+as TF32, so the error grows with the number of chained matmuls. Don't loosen a tolerance.
 
-- **Expected on CPU:** about 1e-7 to 1e-6.
-- **Expected on CUDA:** about 1e-4 to 1e-3. ggml's CUDA backend runs f32 matmuls as TF32, and the
-  error builds up over deep models and loops.
-- **If CPU error is large**, the program has a bug, often in a rewrite or a constant.
-- **If only CUDA error is large**, look first at how many matmuls are chained.
+One example input tests neither every path nor the contract around the program. Write more
+`(inputs, upstream outputs)` pairs, so that every value a discrete input takes in deployment is
+covered: every task index, every camera, every embodiment, and every instruction of the benchmark
+the checkpoint was trained for. Produce each value with the function deployment calls, not from
+strings you reconstruct, and print each one into `REPORT.md`. Build each pair as deployment and a
+host would:
 
-Don't loosen a tolerance to make a check pass.
+- **The reference** is the original's whole deployment path on raw observations, with its own
+  pre- and post-processing and the environment's steps, never your input construction. The
+  instruction goes in as deployment gives it: at its own length, unless deployment pads it.
+- **The program's inputs** come from a host script that reads only raw observations, the
+  artifact's metadata and a tokenizer, in a process where the model's package cannot be
+  imported. It also runs the steps the contract leaves to the caller after the program, and
+  compares their result with the reference's final output.
+- **Every case has fresh data**: its own camera frames, state and noise, in the value range and
+  dtype deployment passes.
 
-One example input does not test every path. Write more `(inputs, upstream outputs)` pairs so that
-every value a discrete input takes in deployment is covered: every task index, every camera, every
-embodiment, and every instruction of the benchmark the checkpoint was trained for. Take the values
-from deployment's own source (the benchmark package's task list, the dataset's metadata), not from
-strings you reconstruct, and print each one into `REPORT.md`. The outputs come from the original
-model's inference, not from your stages. For a padded or symbolic instruction, check the shortest
-and longest instructions and a padded case. Check each pair:
+Check each pair on CPU and CUDA:
 
 ```bash
-ggml-compiler verify model.gguf --inputs case1_inputs.npz --ref case1_upstream.npz
+ggml-compiler verify out/NAME/model.gguf --inputs case1_inputs.npz --ref case1_upstream.npz
 ```
 
 Finally, build the generated C++ and check it against the runtime:
@@ -353,12 +385,10 @@ device memory of one copy.
 |---|---|---|
 | `GuardOnDataDependentSymNode: Could not guard on data-dependent expression`, raised at an `if` | Python branches on a tensor's value. torchvision's `Normalize`, for example, checks `(std == 0).any()` | Write the op out (`(x - mean) / std` with constant tensors), or decide the branch in `__init__` |
 | The same error at `.tolist()`, `.item()` or `.nonzero()` | A size computed from tensor values, such as Qwen-VL's `cu_seqlens` | Compute the sizes in `__init__` from the example layout, as Python ints, and patch the forward (`_static_vision_attention` in `examples/groot/export.py`) |
-| `stage 'X': N op(s) have no ggml lowering`, listing ATen ops and source lines | The op has no lowering | Look the op up in [OPS.md](OPS.md). Its workarounds include concatenating zeros instead of `F.pad`, and `x.flatten(2).mean(-1)` instead of `AdaptiveAvgPool2d(1)`. Otherwise rewrite with ops that compile, or [register a lowering](OPS.md#adding-a-lowering-for-a-missing-op) |
-| `mean over dims [...] (only the last dim is supported)` | A reduction over a dim that is not the last, or over several dims | Move the dim last, or flatten the reduced dims into the last one |
-| An intermediate with more than 4 dims above size 1 | ggml tensors have 4 dims | Reshape so that at most 4 dims are larger than 1 |
-| A stage output's dtype fails to compile | An integer result returned from a stage | Keep it inside the stage |
-| The GGUF fails to load with "program JSON does not parse" | A comparison with `inf` (`torch.logsumexp` does one) | [OPS.md, known issues](OPS.md#known-issues) |
+| `stage 'X': N op(s) have no ggml lowering`, listing ATen ops and source lines | The op has no lowering | Look the op up in [OPS.md](OPS.md). It gives a workaround for many of them. Otherwise rewrite with ops that compile, or [register a lowering](OPS.md#adding-a-lowering-for-a-missing-op) |
+| An intermediate with more than 4 dims above size 1 | ggml tensors have 4 dims | Reshape so that at most 4 dims are larger than 1 ([OPS.md](OPS.md#rules-for-every-op)) |
 | `ValueError: tuple.index(x): x not in tuple` while reading a closure variable | The function is wrapped by a decorator such as `@torch.no_grad()` | Call `inspect.unwrap(fn)` first |
+| A Python exception from inside `ggml_compiler/lower/`; a `GGML_ASSERT` abort or "program JSON does not parse" when the GGUF loads | A known gap in the compiler | [OPS.md, known issues](OPS.md#known-issues), each with a workaround. Otherwise reduce it to a minimal script ([rules](#rules)) |
 | Step 6 passes but CPU `verify` fails | ggml computes something differently from PyTorch | Add intermediate values as extra stage outputs for the moment, compile, and compare stage by stage to find the first one that differs |
 
 ## Template
@@ -495,16 +525,18 @@ def check_stages(checkpoint: str = CHECKPOINT, seed: int = 0) -> None:
 - [ ] Inputs that change between episodes in deployment, such as the language instruction, are
       run-time inputs: one artifact serves all of them.
 - [ ] Every value a discrete input takes in deployment (every instruction of the benchmark, task,
-      camera, embodiment) is checked against the original model, with values taken from
-      deployment's own source and listed in `REPORT.md`.
+      camera, embodiment), produced by deployment's code and listed in `REPORT.md`, is checked on
+      CPU and CUDA as [step 9](#9-verify) says: a host script, the metadata only, fresh data.
 - [ ] `NAME-check` reports `bit-identical` on CPU and CUDA.
 - [ ] `specialized` lists everything fixed at compile time, and `metadata` holds what the caller
       needs.
-- [ ] The I/O contract is written down: names, shapes, dtypes, units and the caller's
-      preprocessing, including the exact construction of token ids; for a policy, as a `vla`
-      manifest in the metadata.
+- [ ] The I/O contract is in the metadata: names, shapes, dtypes, value ranges, units, and every
+      step the caller does, including the exact construction of token ids from a tokenizer
+      alone; for a policy, a `vla` manifest plus a key for what the manifest cannot express.
 - [ ] The upstream code and ggml-compiler are unmodified, and every deviation in the stages has a
       comment.
+- [ ] Everything you produced, logs and copies included, is in your work directory.
 - [ ] `REPORT.md` holds the reproduction commands, the measured errors, the I/O contract, the
       values each discrete input was checked with, the deviations and decisions, and the problems
-      met. Each claim in it is backed by a command's output.
+      met. Each claim in it is backed by a command's output on the final artifact, and each
+      command runs as written.

@@ -36,7 +36,7 @@ next to it. The runtime is tested with the llama.cpp tag in `runtime/CMakeLists.
 
 What the manifest leaves to the program, on purpose: everything whose shape and arithmetic the
 model fixes. Pixel scaling and channel normalization could run in the graph too, and
-[EXPORT.md](EXPORT.md#2-decide-the-io-contract) says to prefer that. The manifest's image `mean`
+[EXPORT.md](EXPORT.md#2-draw-the-boundary) says to prefer that. The manifest's image `mean`
 and `std` exist for programs that take normalized pixels, as the LeRobot policies do; a program
 that takes `[0, 1]` pixels sets them to `0` and `1`.
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Lowerings: depthwise convolution (`conv_2d_dw`, 1-D and 2-D, batch norm folded into it),
+  `aten.constant_pad_nd` (`pad`, `ggml_pad_ext`; any value, negative widths crop, symbolic widths),
+  and `sum` / `mean` over any dims.
+- Fixed: comparisons with a constant tensor of more than one element raised `ValueError`;
+  `cat` and strided slices over symbolic sizes raised `TypeError`; a view of a transposed or
+  permuted value aborted the process when the GGUF loaded (the layout pass now inserts a `cont`).
+- docs/EXPORT.md: the token recipe and every caller-side step in the metadata, each input's value
+  range, a host-side check against deployment's whole pipeline on raw observations, evidence only
+  against references the porter did not write, and everything kept in the work directory.
+  docs/OPS.md: splitting fused projections to stay within 4 dims.
 - `verify --ref` skips reference keys that are not program outputs, and lists them. It fails if the
   file holds none of them.
 - The generated `NAME-check` loads the runtime's model and the compiled builders one after the

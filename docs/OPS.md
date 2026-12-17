@@ -37,7 +37,10 @@ because its f32 matmuls do not accumulate in full f32.
 
 - **At most 4 dims.** ggml tensors have four dims, and dims of size 1 don't count against that
   limit. A `[B, T, cams, C, H, W]` input with B = T = 1 is fine. An intermediate with five dims
-  above 1, such as the one inside `nn.PixelShuffle`, fails and names the node.
+  above 1, such as the one inside `nn.PixelShuffle`, fails and names the node. A fused projection
+  reshaped to `[B, N, 3, H, D]` compiles once you split it first:
+  `q, k, v = (t.reshape(B, N, H, D) for t in qkv.split(H * D, -1))`. Fold extra grid dims (windows
+  of an image) into the batch dim.
 - **f32 arithmetic.** Activations are f32. A cast to f16 or bf16 inside a stage does not round:
   `x.half().float()` gives `x`. The dtype policy sets weight storage types
   ([USAGE.md](USAGE.md#weight-dtypes-and-quantization)).
@@ -46,8 +49,8 @@ because its f32 matmuls do not accumulate in full f32.
 - **Integer stage outputs.** A stage output keeps the dtype it was computed in. Returning
   `argmax(...).float()` (i32 inside) or `mask.long().cumsum(-1)` (f32 inside) fails to compile.
   Inside a stage, both work.
-- **Reductions.** `sum` and `mean` work over the last dim or over every element. For any other
-  dim, move it last first: `x.transpose(1, -1).mean(-1)`.
+- **Reductions.** `sum` and `mean` work over any dims. Dims other than the last are moved last
+  first, which costs one copy.
 - **Sizes.** Sizes are static, or symbolic within a compiled range
   ([USAGE.md](USAGE.md#symbolic-dims)). With a symbolic length, `is_causal=True` attention needs
   an explicit mask, and the `*_like` constructors fail.
@@ -59,7 +62,7 @@ because its f32 matmuls do not accumulate in full f32.
 | Module | Notes |
 |---|---|
 | `nn.Linear` | With or without bias |
-| `nn.Conv1d`, `nn.Conv2d` | Any stride, padding (`"same"` too) and dilation. `groups=1` and `padding_mode="zeros"` only |
+| `nn.Conv1d`, `nn.Conv2d` | Any stride, padding (`"same"` too) and dilation. `groups=1`, or depthwise (`groups` = in = out channels; `ggml_conv_2d_dw_direct`, f32 kernel). `padding_mode="zeros"` only |
 | `nn.Conv3d` | Only with a kernel that covers the whole input, like Qwen-VL's patch embedding (one matmul). The input must reach the stage with at most 4 dims and be viewed as 5-D inside it |
 | `nn.ConvTranspose1d` | `dilation=1`, `groups=1`, `output_padding <= padding`. Lowered to one matmul plus an overlap-add |
 | `nn.BatchNorm1d`, `nn.BatchNorm2d` | Eval mode. After a convolution, folded into its kernel and bias (O1) |
@@ -72,6 +75,7 @@ because its f32 matmuls do not accumulate in full f32.
 | `nn.LSTM`, `nn.GRU`, `nn.RNN` | Unidirectional; several layers checked on `nn.LSTM`. Unrolled over the sequence length, which must be static |
 | `nn.MaxPool1d`, `nn.MaxPool2d` | No `ceil_mode`, `dilation` or `return_indices` |
 | `nn.AvgPool1d`, `nn.AvgPool2d` | No `ceil_mode` or `divisor_override`. With padding, `count_include_pad=True` only |
+| `nn.ZeroPad*`, `nn.ConstantPad*` | Any value, negative widths crop (`ggml_pad_ext`) |
 | `nn.Dropout` (eval), `nn.Identity`, `nn.Flatten`, `nn.Unflatten` | |
 
 ### Activations that compile
@@ -90,19 +94,18 @@ because its f32 matmuls do not accumulate in full f32.
 
 | Module | Missing | Workaround |
 |---|---|---|
-| `nn.Conv2d` with `groups > 1` (including depthwise) | Grouped convolution | |
+| `nn.Conv1d`, `nn.Conv2d` with `1 < groups < channels`, or depthwise with a channel multiplier | Grouped convolution | One convolution per group, then `torch.cat` |
 | `nn.Conv2d` with `padding_mode` other than `"zeros"` | `aten.index.Tensor` | |
 | `nn.Conv3d` (other kernels), `nn.ConvTranspose2d` | 3-D convolution, 2-D transposed convolution | |
 | `nn.Bilinear` | `aten._trilinear` | |
 | `nn.LayerNorm` over more than one dim | | |
 | `nn.InstanceNorm2d` | `aten._native_batch_norm_legit.no_stats` | |
-| `nn.LocalResponseNorm` | `aten.constant_pad_nd` | |
+| `nn.LocalResponseNorm` | `aten.avg_pool3d` | |
 | `nn.EmbeddingBag` | `aten._embedding_bag` | |
-| `nn.AdaptiveAvgPool1d`, `nn.AdaptiveAvgPool2d` | A reduction over two dims; `aten._adaptive_avg_pool2d` for outputs larger than 1 | Output size 1: `x.flatten(2).mean(-1)` |
+| `nn.AdaptiveAvgPool1d`, `nn.AdaptiveAvgPool2d` with an output larger than 1 | `aten._adaptive_avg_pool2d` | |
 | `nn.AdaptiveMaxPool2d` | `aten.adaptive_max_pool2d` | |
 | `nn.Upsample` | `aten.upsample_nearest2d`, `aten.upsample_bilinear2d` | |
 | `nn.PixelShuffle`, `nn.PixelUnshuffle` | A 6-D intermediate | |
-| `nn.ZeroPad*`, `nn.ConstantPad*` | `aten.constant_pad_nd` | Concatenate zeros: `torch.cat([torch.zeros(...), x], dim)` |
 | `nn.ReflectionPad*`, `nn.ReplicationPad*` | `aten.index.Tensor` | |
 | `nn.CosineSimilarity` | `aten.linalg_vector_norm` | `x * (x.pow(2).sum(-1, keepdim=True) + eps).rsqrt()` normalizes |
 | `nn.ReLU6`, `nn.Hardtanh` | `aten.hardtanh` | [A one-line lowering](#adding-a-lowering-for-a-missing-op) |
@@ -124,9 +127,9 @@ These cover `torch.*`, `torch.nn.functional` and `Tensor` methods.
 | Arithmetic | `+ - * /` on tensors and scalars with broadcasting (`alpha` too); `pow` with exponent 2, 0.5, 1, −1 or −0.5; `sqrt`, `rsqrt`, `reciprocal`, `exp`, `log`, `sin`, `cos`, `abs`, `neg`, `square`, `clamp` (min, max or both), `lerp` |
 | Activations | `F.relu`, `F.gelu`, `F.silu`, `F.mish`, `torch.sigmoid`, `torch.tanh`, `F.softplus`, `F.glu`, `F.softmax` (any dim) |
 | Normalization | `F.layer_norm` (last dim), `F.group_norm`, `F.rms_norm`, and RMSNorm written out (`x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)`) |
-| Comparison and selection | `> < >= <= == !=` on tensors or scalars; `& \| ~` and `logical_and/or/not` on booleans; `torch.where` with tensor or scalar branches; `masked_fill`; `.bool()`, `.float()`, `.to(dtype)` |
+| Comparison and selection | `> < >= <= == !=` on tensors, constant tensors or scalars; `& \| ~` and `logical_and/or/not` on booleans; `torch.where` with tensor or scalar branches; `masked_fill`; `.bool()`, `.float()`, `.to(dtype)` |
 | Matmul | `@`, `matmul`, `mm`, `bmm`, `baddbmm`, `F.linear`, `torch.outer`, and `einsum` over these. Both operands at least 2-D. The right operand's batch dims broadcast against the left's, but not the other way: `x @ W` works for a batched `x` and a 2-D `W`, while a 2-D `x` times a batched `W` fails |
-| Reductions | `sum` and `mean` over the last dim or over all elements; `max` and `min` over a dim (values and indices); `amax`, `amin` over one dim; `argmax`, `argmin` over one dim or flattened; `cumsum` over any dim |
+| Reductions | `sum` and `mean` over any dims; `max` and `min` over a dim (values and indices); `amax`, `amin` over one dim; `argmax`, `argmin` over one dim or flattened; `cumsum` over any dim |
 | Shape | `view`, `reshape`, `flatten`, `unflatten`, `squeeze`, `unsqueeze`, `permute`, `transpose`, `.T`, `.mT`, `contiguous`, `expand`, `repeat`, `repeat_interleave`, `cat`, `stack`, `split`, `chunk`, `unbind`, `narrow`, `select`, integer indexing, slicing with any positive step, `None` indexing, `tril`, `triu` |
 | Constructors | `zeros_like`, `ones_like`, `full_like` (static sizes); `torch.arange`, `zeros`, `ones`, `full` (computed at compile time; an `arange` with a symbolic end becomes `ggml_arange`) |
 | Indexing | `F.embedding` (a 2-D table, any index shape); `index_select` along dim 0 of a 2-D tensor; `index_copy` and `index_put` that write rows along the second-to-last dim (`ggml_set_rows`, in place: a KV cache) |
@@ -136,7 +139,6 @@ Operations that do not compile:
 
 | Operation | Missing ATen op | Workaround |
 |---|---|---|
-| `sum`, `mean` over a dim other than the last | | `x.transpose(d, -1).sum(-1)` |
 | `var`, `std` | `aten.var.correction` | `((x - m) ** 2).mean(-1)` with `m = x.mean(-1, keepdim=True)` |
 | `x.max()`, `x.min()` without a dim | `aten.max.default` | `x.flatten().amax(0)` |
 | `logsumexp` | Compiles but fails to load ([known issues](#known-issues)) | `m.squeeze(-1) + (x - m).exp().sum(-1).log()` with `m = x.amax(-1, keepdim=True)` |
@@ -148,9 +150,9 @@ Operations that do not compile:
 | `matmul` with a 1-D operand | | `unsqueeze` it to 2-D |
 | `F.normalize`, `torch.linalg.vector_norm`, `Tensor.norm` | `aten.linalg_vector_norm` | `x * (x.pow(2).sum(-1, keepdim=True) + eps).rsqrt()` |
 | `F.log_softmax` | `aten._log_softmax` | |
-| `F.pad` | `aten.constant_pad_nd`, `aten.index.Tensor` (reflect, replicate) | Constant padding: `torch.cat` with zeros |
+| `F.pad` with `mode="reflect"` or `"replicate"` | `aten.index.Tensor` | |
 | `F.interpolate` | `aten.upsample_*` | |
-| `F.unfold` | `aten.constant_pad_nd` | |
+| `F.unfold` | `aten.index.Tensor` | |
 | `flip`, `roll` | `aten.flip`, `index_select` on a non-2-D tensor | |
 | `x[idx]` with a tensor index, `gather`, `scatter`, `masked_select`, `nonzero` | `aten.index.Tensor`, `aten.gather`, `aten.scatter`, ... | `F.embedding(idx, table)` for rows of a 2-D table |
 | `index_select`, `index_copy`, `index_put` on other dims | | |
@@ -255,6 +257,8 @@ blocks a custom lowering uses: `Builder` exposes each op as a method, as in `b.m
 | `rope` | `ggml_rope_ext` | NEOX mode, x as `[.., S, H, D]`, i32 positions, optional `freq_factors` |
 | `arange` | `ggml_arange` | Bounds may be symbolic |
 | `conv_2d` | `ggml_conv_2d_direct` for an f16 kernel on a GPU with at least 1024 output positions; otherwise `ggml_im2col` + `ggml_mul_mat` | |
+| `conv_2d_dw` | `ggml_conv_2d_dw_direct` | Depthwise, kernel `[C, 1, KH, KW]` in f32. On CPU the input is made channels-last first |
+| `pad` | `ggml_pad_ext` | Zeros before and after each dim; widths may be symbolic |
 | `im2col` | `ggml_im2col` | Patches in f32 |
 | `pool_2d` | `ggml_pool_2d` | Max or average |
 | `flash_attn` | `ggml_flash_attn_ext`, f32 accumulation | Falls back to the three-op form where the backend cannot run it |

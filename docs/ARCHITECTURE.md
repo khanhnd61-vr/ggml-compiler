@@ -91,8 +91,8 @@ Ops come in two tiers:
   `sub`, `mul`, `div`, the unary ops (`relu`, `gelu`, `gelu_erf`, `gelu_tanh`, `silu`, `tanh`,
   `sigmoid`, `exp`, `log`, `sqrt`, `sin`, `cos`, `softplus`, ...), `scale`, `clamp`, `step`,
   `cumsum`, `mean`, `sum_rows`, `norm`, `rms_norm`, `soft_max`, `mul_mat`, `reshape`, `permute`,
-  `repeat`, `concat`, `view`, `cont`, `cast`, `get_rows`, `argmax`, `im2col`, `conv_2d`, `pool_2d`,
-  `flash_attn`.
+  `repeat`, `concat`, `view`, `cont`, `cast`, `get_rows`, `argmax`, `im2col`, `conv_2d`, `conv_2d_dw`,
+  `pad`, `pool_2d`, `flash_attn`.
 - **Tier 2** holds source-level ops the passes still want to recognise (`linear`, `layer_norm`,
   `sdpa`); `lower_tier2` rewrites them into tier 1. Emitters accept tier 1 only.
 
